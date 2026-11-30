@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}学习任务台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body class="{% if not g.user %}auth-page{% endif %}">
+{% if g.user %}
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('dashboard.index') }}"><span class="brand-mark">CX</span><span>学习任务台<small>CONTROL DESK</small></span></a>
+    <nav>
+      <a class="nav-link {% if request.endpoint == 'dashboard.index' %}active{% endif %}" href="{{ url_for('dashboard.index') }}">总览</a>
+      <a class="nav-link {% if request.endpoint == 'dashboard.settings' %}active{% endif %}" href="{{ url_for('dashboard.settings') }}">任务配置</a>
+      {% if g.user.role == 'admin' %}<a class="nav-link {% if request.blueprint == 'admin' %}active{% endif %}" href="{{ url_for('admin.index') }}">管理后台</a>{% endif %}
+    </nav>
+    <div class="account"><span class="avatar">{{ g.user.username[0]|upper }}</span><div><strong>{{ g.user.username }}</strong><small>{{ '管理员' if g.user.role == 'admin' else '普通用户' }}</small></div></div>
+    <form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn ghost full" type="submit">退出登录</button></form>
+  </aside>
+  <main class="main"><header class="mobile-head"><span class="brand-mark">CX</span><strong>学习任务台</strong></header>{% include '_flash.html' %}{% block content %}{% endblock %}</main>
+</div>
+{% else %}
+{% include '_flash.html' %}{% block auth_content %}{% endblock %}
+{% endif %}
+<script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body></html>

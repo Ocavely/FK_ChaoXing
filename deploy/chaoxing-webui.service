@@ -1,0 +1,16 @@
+[Unit]
+Description=Chaoxing WebUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/chaoxing-webui
+ExecStart=/opt/chaoxing-webui/venv/bin/python /opt/chaoxing-webui/serve.py
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+
+[Install]
+WantedBy=multi-user.target

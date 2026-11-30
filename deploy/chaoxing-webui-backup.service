@@ -1,0 +1,7 @@
+[Unit]
+Description=Chaoxing WebUI daily backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/chaoxing-webui
+ExecStart=/opt/chaoxing-webui/scripts/backup.sh /opt/chaoxing-webui/backups

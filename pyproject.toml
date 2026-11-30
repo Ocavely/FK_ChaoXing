@@ -1,0 +1,20 @@
+[project]
+name = "chaoxing"
+version = "1.1.0"
+description = "超星学习通/超星尔雅/泛雅超星全自动无人值守完成任务点"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11,<4.0"
+dynamic = ["dependencies"]
+
+[project.urls]
+Homepage = "https://github.com/jiazhengfu912-lang/chaoxing"
+Repository = "https://github.com/jiazhengfu912-lang/chaoxing"
+Issues = "https://github.com/jiazhengfu912-lang/chaoxing/issues"
+Changelog = "https://github.com/jiazhengfu912-lang/chaoxing/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+py-modules = []
+
+[tool.setuptools.dynamic]
+dependencies = {file=["requirements.txt"]}

@@ -1,0 +1,1048 @@
+import json
+import math
+import os
+import queue
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from api.timeutil import beijing_now
+import solo_config
+from solo_ai import (
+    PROVIDER_CHOICES,
+    TIKU_BOOLEANS,
+    TIKU_DEFAULTS,
+)
+
+
+OPTION_HELP = {
+    "username": "学习通登录账号。未启用 Cookie 登录时，与密码一起使用。",
+    "password": "账号的登录密码；界面遮罩，但保存后仍以明文写入本机 config.ini。",
+    "cookies": "填写完整 Cookie（形如 name=value; name2=value2）。留空时尝试使用本机 cookies.txt。",
+    "course_list": "英文逗号分隔多个课程 ID；all 或留空表示全部课程。“读取课程”可多选回填。",
+    "use_cookies": "勾选：忽略账号密码，使用 Cookie 登录；不勾选：使用账号和密码。过期 Cookie 需更新。",
+    "user_agent": "可选的任务 User-Agent。留空使用内置兼容值；一般无需修改。",
+    "jobs": "同时处理的章节数，1 到 16。建议从 1 开始，过高并发可能触发平台限制。",
+    "speed": "音视频播放速度，1 为原速，最大 2。实际有效时长及完成状态以平台返回为准。",
+    "video_mode": "normal：仅处理未完成视频并续播；replay_all：所有视频从头播放。开启“完整累积音视频时长”时会优先重看。",
+    "force_video_time": "勾选后会从头重看已完成的音视频并累积完整时长，normal 续播不再生效；不会重做作业、文档或直播。不保证平台计入有效时长。",
+    "notopen_action": "retry：稍后重试未开放的任务点；continue：跳过该任务点继续。不会绕过课程开放限制。",
+    "retry_interval": "失败或未开放章节再次尝试前的等待秒数，可填小数且不能小于 0。",
+    "add_learning_count": "主任务完成后，继续轮询访问章节以增加学习次数；会显著延长运行时间。",
+    "target_count": "增加学习次数时的目标总次数，所有章节轮流访问，每访问一次计 1 次。",
+    "provider": "关闭：不调用题库；AI：兼容 Chat Completions 的接口；SiliconFlow：硅基流动；也可选第三方题库并逗号回退。",
+    "tokens": "言溪题库或 LIKE 知识库的 Token，多个用英文逗号分隔；仅所选第三方题库使用。",
+    "url": "TikuAdapter 适配器地址，例如本机或局域网中的 tikuAdapter 服务；仅适配器题库使用。",
+    "endpoint": "AI 基础地址，通常以 /v1 结尾，不要附加 /chat/completions。题目和选项会发送给你配置的服务。",
+    "key": "AI 服务的 API Key；界面遮罩，但本机 config.ini 为明文。不要分享配置文件，调用可能产生费用。",
+    "model": "填写服务商提供的准确模型 ID，而非显示名称。需支持 Chat Completions 文本请求。",
+    "http_proxy": "可选 HTTP(S) 代理地址；留空不显式设置代理（仍可能使用系统环境代理）。仅对 AI 服务生效。",
+    "siliconflow_endpoint": "硅基流动完整请求地址，需包含 /v1/chat/completions；支持填写自定义兼容端点。",
+    "siliconflow_key": "硅基流动 API Key；界面遮罩，本机明文保存。请求会向所填地址发送题目和选项，可能产生费用。",
+    "siliconflow_model": "填写硅基流动账号可用的准确模型 ID，例如服务商模型列表中的标识。",
+    "check_llm_connection": "启动任务时额外发送一次测试请求，可能消耗额度；失败会记入日志，现有任务逻辑仍继续运行。",
+    "submit": "不勾选：只保存找到的答案，需自行检查和提交。勾选：允许自动提交；解锁章节重试时可能忽略覆盖率阈值。AI 不保证答对。",
+    "cover_rate": "0 到 1；0.9 表示找到答案的题目达到 90% 才通常允许提交。它不是正确率；解锁章节重试存在例外。",
+    "delay": "查询多个题目之间的等待秒数，可填小数且不能小于 0；与 API 最小请求间隔共同生效。",
+    "min_interval_seconds": "同一 AI 实例两次请求之间的最小间隔，整数秒；0 表示不额外限流，并发章节会共享该实例的请求锁。",
+    "true_list": "判断题答案命中这些词时判为“正确”，英文逗号分隔。",
+    "false_list": "判断题答案命中这些词时判为“错误”，英文逗号分隔。",
+    "notify_provider": "任务完成或失败时的外部通知：ServerChan、Qmsg、Bark 或 Telegram；留空关闭。",
+    "notify_url": "推送服务 URL，通常已包含密钥；界面遮罩，本机明文保存。",
+    "notify_tg_chat_id": "仅 Telegram 使用：接收消息的 Chat ID；界面遮罩。",
+}
+
+
+def worker_command(mode, config_path):
+    entry = [] if getattr(sys, "frozen", False) else [
+        str(Path(__file__).resolve().with_name("solo.py"))
+    ]
+    return [sys.executable, *entry, mode, "-c", str(config_path)]
+
+
+def terminate_worker(process):
+    if process is None or process.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=10, check=False,
+        )
+    else:
+        process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+class SoloWindow:
+    HISTORY_LIMIT = 50
+
+    def __init__(self, root, app_dir, config_path):
+        self.root = root
+        self.app_dir = Path(app_dir)
+        self.config_path = Path(config_path)
+        self.output_queue = queue.Queue()
+        self.course_results = queue.Queue()
+        self.ai_results = queue.Queue()
+        self.worker_lock = threading.Lock()
+        self.closed = threading.Event()
+        self.process = None
+        self.course_process = None
+        self.ai_process = None
+        self.ai_check_pending = False
+        self.task_log = None
+        self.task_log_path = None
+        self.current_history_id = None
+        self.stop_requested = False
+        self.after_id = None
+        self.values = {}
+        self.widgets = {}
+        self.help_labels = {}
+        self.scroll_canvases = []
+        self.history_entries = []
+        self._configure_style()
+        self._build()
+        self._load_config()
+        self._load_history()
+        self._poll_process()
+
+    def _configure_style(self):
+        self.root.title("学习通单人助手")
+        self.root.geometry("1080x780")
+        self.root.minsize(900, 650)
+        self.root.configure(bg="#f2f4f1")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure("TFrame", background="#f2f4f1")
+        style.configure("Panel.TFrame", background="#ffffff")
+        style.configure("TLabel", background="#f2f4f1", foreground="#202a25", font=("Microsoft YaHei UI", 10))
+        style.configure("Panel.TLabel", background="#ffffff", foreground="#202a25", font=("Microsoft YaHei UI", 10))
+        style.configure("Help.TLabel", background="#ffffff", foreground="#526258", font=("Microsoft YaHei UI", 9))
+        style.configure("Warn.TLabel", background="#ffffff", foreground="#9a4b00", font=("Microsoft YaHei UI", 9))
+        style.configure("Title.TLabel", background="#f2f4f1", foreground="#17231d", font=("Microsoft YaHei UI", 20, "bold"))
+        style.configure("Hint.TLabel", background="#f2f4f1", foreground="#64736a", font=("Microsoft YaHei UI", 9))
+        style.configure("Primary.TButton", font=("Microsoft YaHei UI", 10, "bold"), padding=(16, 9))
+        style.map("Primary.TButton", background=[("!disabled", "#167653"), ("active", "#105b3f")], foreground=[("!disabled", "#ffffff")])
+        style.configure("Stop.TButton", font=("Microsoft YaHei UI", 10), padding=(16, 9))
+        style.configure("TEntry", padding=7)
+        style.configure("TNotebook", background="#f2f4f1", borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(16, 10), font=("Microsoft YaHei UI", 10))
+        style.configure("Treeview", rowheight=24, font=("Microsoft YaHei UI", 9))
+        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"))
+
+    def _build(self):
+        outer = ttk.Frame(self.root, padding=(26, 22))
+        outer.pack(fill="both", expand=True)
+        header = ttk.Frame(outer)
+        header.pack(fill="x", pady=(0, 18))
+        ttk.Label(header, text="学习通单人助手", style="Title.TLabel").pack(anchor="w")
+        self.tabs = ttk.Notebook(outer)
+        self.tabs.pack(fill="both", expand=True)
+        run_tab = ttk.Frame(self.tabs, padding=18)
+        config_tab = ttk.Frame(self.tabs, padding=18)
+        ai_tab = ttk.Frame(self.tabs, padding=18)
+        self.tabs.add(run_tab, text="运行控制")
+        self.tabs.add(config_tab, text="单人配置")
+        self.tabs.add(ai_tab, text="AI 答题")
+
+        self._build_run_tab(run_tab)
+        self._build_config_tab(config_tab)
+        self._build_ai_tab(ai_tab)
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+
+    def _panel(self, parent, title, subtitle=None):
+        frame = ttk.Frame(parent, style="Panel.TFrame", padding=18)
+        ttk.Label(frame, text=title, style="Panel.TLabel", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w")
+        if subtitle:
+            ttk.Label(frame, text=subtitle, style="Panel.TLabel", foreground="#64736a").pack(anchor="w", pady=(3, 12))
+        return frame
+
+    def _build_run_tab(self, parent):
+        controls = ttk.Frame(parent)
+        controls.pack(fill="x")
+        self.status_var = tk.StringVar(value="未运行")
+        status = ttk.Label(controls, textvariable=self.status_var, style="Hint.TLabel")
+        status.pack(side="left", pady=10)
+        self.start_button = ttk.Button(controls, text="启动任务", style="Primary.TButton", command=self.start_task)
+        self.start_button.pack(side="right", padx=(8, 0))
+        self.stop_button = ttk.Button(controls, text="停止", style="Stop.TButton", command=self.stop_task, state="disabled")
+        self.stop_button.pack(side="right")
+
+        panes = ttk.PanedWindow(parent, orient="vertical")
+        panes.pack(fill="both", expand=True)
+        log_panel = self._panel(panes, "任务输出")
+        panes.add(log_panel, weight=3)
+        self.log_text = tk.Text(
+            log_panel, wrap="word", state="disabled", bg="#17231d", fg="#dce9df",
+            insertbackground="#ffffff", relief="flat", padx=12, pady=10,
+            font=("Cascadia Mono", 9), height=15,
+        )
+        scrollbar = ttk.Scrollbar(log_panel, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scrollbar.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        history = self._panel(panes, "任务历史", "最近 50 次任务；日志保存在 logs 目录。")
+        panes.add(history, weight=2)
+        toolbar = ttk.Frame(history, style="Panel.TFrame")
+        toolbar.pack(fill="x", pady=(0, 8))
+        ttk.Button(toolbar, text="查看日志", command=self.open_history_log).pack(side="left")
+        ttk.Button(toolbar, text="再次运行", command=self.rerun_history).pack(side="left", padx=(8, 0))
+        ttk.Button(toolbar, text="打开日志目录", command=self.open_log_dir).pack(side="left", padx=(8, 0))
+        columns = ("started", "status", "courses", "params", "exit")
+        self.history_tree = ttk.Treeview(history, columns=columns, show="headings", height=6)
+        for column, title, width in (
+            ("started", "开始时间", 150),
+            ("status", "状态", 80),
+            ("courses", "课程", 200),
+            ("params", "参数", 230),
+            ("exit", "退出码", 70),
+        ):
+            self.history_tree.heading(column, text=title)
+            self.history_tree.column(column, width=width, anchor="w", stretch=True)
+        history_scroll = ttk.Scrollbar(history, orient="vertical", command=self.history_tree.yview)
+        self.history_tree.configure(yscrollcommand=history_scroll.set)
+        self.history_tree.pack(side="left", fill="both", expand=True)
+        history_scroll.pack(side="right", fill="y")
+        self.history_tree.bind("<Double-1>", lambda _event: self.open_history_log())
+
+    def _build_config_tab(self, parent):
+        body = self._scroll_body(parent)
+        self._config_footer(parent)
+
+        account = self._panel(body, "登录与课程")
+        account.pack(fill="x", pady=(0, 14))
+        self._entry(account, "账号", "username")
+        self._entry(account, "密码", "password", show="•")
+        self._entry(account, "Cookie", "cookies", show="•")
+        self._entry(account, "任务 User-Agent（可选）", "user_agent")
+        self._course_entry(account)
+        self._check(account, "使用 Cookie 登录", "use_cookies")
+
+        behavior = self._panel(body, "运行参数")
+        behavior.pack(fill="x", pady=(0, 14))
+        self._entry(behavior, "章节并发数（1–16）", "jobs")
+        self._entry(behavior, "播放速度（1.0–2.0）", "speed")
+        self._choice(behavior, "视频模式", "video_mode", ("normal", "replay_all"))
+        self._check(behavior, "重看已完成音视频并累积完整时长", "force_video_time")
+        self.force_note = ttk.Label(
+            behavior,
+            text="",
+            style="Warn.TLabel",
+            wraplength=650,
+            justify="left",
+        )
+        self.force_note.pack(fill="x", pady=(2, 4))
+        self.values["force_video_time"].trace_add("write", self._update_force_note)
+        self._choice(behavior, "未开放任务点处理", "notopen_action", ("retry", "continue"))
+        self._entry(behavior, "重试间隔（秒）", "retry_interval")
+        self._check(behavior, "增加章节学习次数", "add_learning_count")
+        self._entry(behavior, "目标学习次数", "target_count")
+
+        notification = self._panel(body, "完成通知", "任务完成或异常结束时推送到外部服务；留空关闭。")
+        notification.pack(fill="x", pady=(0, 14))
+        self._choice(
+            notification,
+            "通知提供方",
+            "notify_provider",
+            solo_config.NOTIFICATION_PROVIDERS,
+        )
+        self._entry(notification, "通知 URL", "notify_url", show="•")
+        self._entry(notification, "Telegram Chat ID", "notify_tg_chat_id", show="•")
+        self.values["notify_provider"].trace_add("write", self._update_notify_fields)
+
+    def _scroll_body(self, parent):
+        viewport = ttk.Frame(parent)
+        viewport.pack(fill="both", expand=True)
+        canvas = tk.Canvas(viewport, background="#f2f4f1", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
+        body = ttk.Frame(canvas)
+        body.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        body_window = canvas.create_window((0, 0), window=body, anchor="nw")
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(body_window, width=event.width))
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.scroll_canvases.append(canvas)
+        return body
+
+    def _on_mousewheel(self, event):
+        for canvas in self.scroll_canvases:
+            if canvas.winfo_ismapped():
+                widget = self.root.winfo_containing(event.x_root, event.y_root)
+                while widget is not None:
+                    if widget == canvas:
+                        canvas.yview_scroll(-int(event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+                        return "break"
+                    widget = getattr(widget, "master", None)
+
+    def _config_footer(self, parent, ai=False):
+        actions = ttk.Frame(parent, padding=(0, 12, 0, 0))
+        actions.pack(fill="x", side="bottom")
+        ttk.Button(actions, text="保存配置", style="Primary.TButton", command=self._save_clicked).pack(side="right")
+        if ai:
+            self.check_ai_button = ttk.Button(actions, text="测试 AI 连接", command=self.check_ai_connection)
+            self.check_ai_button.pack(side="right", padx=(0, 8))
+            self.ai_status_var = tk.StringVar(value="未测试")
+            ttk.Label(actions, textvariable=self.ai_status_var, style="Hint.TLabel").pack(side="left")
+        else:
+            ttk.Label(actions, text="保存后，下次启动任务时生效", style="Hint.TLabel").pack(side="left")
+        ttk.Label(
+            parent, text=f"配置文件：{self.config_path}", style="Hint.TLabel",
+            wraplength=700,
+        ).pack(anchor="w", side="bottom", pady=(8, 0))
+
+    def _build_ai_tab(self, parent):
+        body = self._scroll_body(parent)
+        self._config_footer(parent, ai=True)
+        service = self._panel(body, "答题服务")
+        service.pack(fill="x", pady=(0, 14))
+        self._choice(service, "服务提供方", "provider", PROVIDER_CHOICES, editable=True)
+        self.provider_frames = {}
+        self.provider_host = ttk.Frame(body)
+        self.provider_host.pack(fill="x")
+        for provider, title, fields, supports in (
+            (
+                "AI", "AI 连接配置",
+                (("接口基础地址（Endpoint）", "endpoint"), ("API Key", "key"),
+                 ("模型 ID", "model"), ("HTTP 代理（可选）", "http_proxy")),
+                {"AI"},
+            ),
+            (
+                "SiliconFlow", "SiliconFlow 连接配置",
+                (("完整请求地址", "siliconflow_endpoint"),
+                 ("API Key", "siliconflow_key"), ("模型 ID", "siliconflow_model")),
+                {"SiliconFlow"},
+            ),
+            (
+                "third_party", "第三方题库配置",
+                (("题库 Token", "tokens"), ("适配器 URL", "url")),
+                {"TikuYanxi", "TikuLike", "TikuAdapter", "TikuGo"},
+            ),
+        ):
+            panel = self._panel(self.provider_host, title)
+            self.provider_frames[provider] = (panel, supports)
+            for label, key in fields:
+                self._entry(
+                    panel,
+                    label,
+                    key,
+                    show="•" if key in {"key", "siliconflow_key", "tokens"} else None,
+                )
+        options = self._panel(body, "答题与提交")
+        options.pack(fill="x", pady=(0, 14))
+        self._check(options, "启动时检查 AI 连接", "check_llm_connection")
+        self._check(options, "允许自动提交答案", "submit")
+        self._entry(options, "最低覆盖率（0–1）", "cover_rate")
+        self._entry(options, "题目查询间隔（秒）", "delay")
+        self._entry(options, "API 最小请求间隔（整数秒）", "min_interval_seconds")
+        self._entry(options, "判断题“正确”词表", "true_list")
+        self._entry(options, "判断题“错误”词表", "false_list")
+        self.values["provider"].trace_add("write", self._update_provider)
+
+    def _update_provider(self, *_args):
+        providers = {item.strip() for item in self.values["provider"].get().split(",")}
+        for panel, supports in self.provider_frames.values():
+            panel.pack_forget()
+            if providers & supports:
+                panel.pack(fill="x", pady=(0, 14))
+
+    def _update_notify_fields(self, *_args):
+        telegram = self.values["notify_provider"].get() == "Telegram"
+        self.widgets["notify_tg_chat_id"].configure(state="normal" if telegram else "disabled")
+
+    def _update_force_note(self, *_args):
+        enabled = self.values["force_video_time"].get()
+        self.force_note.configure(
+            text=(
+                "已启用：已看完的音视频也会从 0 秒重看，normal 续播被覆盖。"
+                if enabled else
+                "未启用：仅续播未完成视频；已看完的视频不会重看。"
+            ),
+            foreground="#9a4b00" if enabled else "#526258",
+        )
+
+    def _help(self, parent, key):
+        label = ttk.Label(parent, text=OPTION_HELP[key], style="Help.TLabel", wraplength=650, justify="left")
+        label.pack(fill="x", pady=(4, 5))
+        label.bind("<Configure>", lambda event: label.configure(wraplength=max(180, event.width - 8)))
+        self.help_labels[key] = label
+
+    def _entry(self, parent, label, key, show=None):
+        group = ttk.Frame(parent, style="Panel.TFrame")
+        group.pack(fill="x", pady=5)
+        row = ttk.Frame(group, style="Panel.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text=label, style="Panel.TLabel", width=27, anchor="w").pack(side="left")
+        value = tk.StringVar()
+        entry = ttk.Entry(row, textvariable=value, show=show)
+        entry.pack(side="left", fill="x", expand=True)
+        self.values[key] = value
+        self.widgets[key] = entry
+        self._help(group, key)
+
+    def _course_entry(self, parent):
+        group = ttk.Frame(parent, style="Panel.TFrame")
+        group.pack(fill="x", pady=5)
+        row = ttk.Frame(group, style="Panel.TFrame")
+        row.pack(fill="x")
+        ttk.Label(
+            row, text="课程 ID",
+            style="Panel.TLabel", width=27, anchor="w",
+        ).pack(side="left")
+        value = tk.StringVar()
+        entry = ttk.Entry(row, textvariable=value)
+        entry.pack(side="left", fill="x", expand=True)
+        self.widgets["course_list"] = entry
+        self.values["course_list"] = value
+        self.fetch_courses_button = ttk.Button(
+            row, text="读取课程", command=self.fetch_courses
+        )
+        self.fetch_courses_button.pack(side="left", padx=(8, 0))
+        self._help(group, "course_list")
+
+    def _check(self, parent, label, key):
+        row = ttk.Frame(parent, style="Panel.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        value = tk.BooleanVar()
+        widget = ttk.Checkbutton(row, text=label, variable=value)
+        widget.pack(anchor="w")
+        self.values[key] = value
+        self.widgets[key] = widget
+        self._help(row, key)
+
+    def _choice(self, parent, label, key, choices, editable=False):
+        group = ttk.Frame(parent, style="Panel.TFrame")
+        group.pack(fill="x", pady=5)
+        row = ttk.Frame(group, style="Panel.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text=label, style="Panel.TLabel", width=27, anchor="w").pack(side="left")
+        value = tk.StringVar()
+        widget = ttk.Combobox(
+            row, textvariable=value, values=choices,
+            state="normal" if editable else "readonly",
+        )
+        widget.pack(side="left", fill="x", expand=True)
+        self.values[key] = value
+        self.widgets[key] = widget
+        self._help(group, key)
+
+    def _load_config(self):
+        try:
+            config = solo_config.load(self.config_path)
+        except ValueError as exc:
+            messagebox.showerror("配置无法读取", str(exc))
+            config = {
+                section: dict(values)
+                for section, values in solo_config.DEFAULTS.items()
+            }
+        flat = solo_config.to_flat(config)
+        for key, value in flat.items():
+            target = self.values.get(key)
+            if target is None:
+                continue
+            if isinstance(target, tk.BooleanVar):
+                target.set(str(value).lower() == "true")
+            else:
+                target.set(value)
+        provider = config["tiku"]["provider"].strip() or "关闭"
+        choices = PROVIDER_CHOICES if provider in PROVIDER_CHOICES else (*PROVIDER_CHOICES, provider)
+        self.widgets["provider"].configure(values=choices)
+        self.values["provider"].set(provider)
+        notify = config["notification"]["provider"].strip()
+        if notify and notify not in solo_config.NOTIFICATION_PROVIDERS:
+            self.widgets["notify_provider"].configure(
+                values=(*solo_config.NOTIFICATION_PROVIDERS, notify)
+            )
+        self.values["notify_provider"].set(notify)
+        self._update_provider()
+        self._update_notify_fields()
+        self._update_force_note()
+
+    def _tiku_values(self):
+        values = {}
+        for key, default in TIKU_DEFAULTS.items():
+            if key in self.values:
+                value = self.values[key].get()
+                values[key] = str(value).lower() if key in TIKU_BOOLEANS else value.strip()
+        if values["provider"] == "关闭":
+            values["provider"] = ""
+        return values
+
+    def _flat_values(self):
+        values = {}
+        for key, variable in self.values.items():
+            value = variable.get()
+            values[key] = str(value).lower() if isinstance(variable, tk.BooleanVar) else str(value).strip()
+        values.update(self._tiku_values())
+        return values
+
+    def _save_clicked(self):
+        try:
+            self.save_config()
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("无法保存配置", str(exc))
+
+    def save_config(self, show_message=True, validate_ai=True):
+        config = solo_config.save(
+            self.config_path,
+            self._flat_values(),
+            check=True,
+            check_ai=validate_ai,
+        )
+        self._load_config()
+        if show_message:
+            messagebox.showinfo("已保存", "配置已保存，下次启动任务时生效。密码与密钥保存在本机明文配置中，请勿分享。")
+        return config
+
+    def fetch_courses(self):
+        if self.course_process is not None or self.ai_check_pending:
+            return
+        username = self.values["username"].get().strip()
+        password = self.values["password"].get().strip()
+        use_cookies = self.values["use_cookies"].get()
+        if not use_cookies and (not username or not password):
+            messagebox.showerror("缺少登录信息", "请先填写账号和密码，或启用 Cookie 登录。")
+            return
+        try:
+            self.save_config(show_message=False, validate_ai=False)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("保存失败", str(exc))
+            return
+
+        self.fetch_courses_button.configure(state="disabled")
+        self.start_button.configure(state="disabled")
+        self.check_ai_button.configure(state="disabled")
+        self.status_var.set("正在登录并读取课程…")
+        command = worker_command("--solo-courses", self.config_path)
+        result_path = self.app_dir / f".courses-{uuid.uuid4().hex}.json"
+        command.extend(["--courses-output", str(result_path)])
+        threading.Thread(
+            target=self._fetch_courses_worker, args=(command, result_path), daemon=True
+        ).start()
+
+    def _worker_env(self):
+        return {
+            **os.environ,
+            "TZ": "Asia/Shanghai",
+            "CHAOXING_USER_AGENT": self.values["user_agent"].get().strip(),
+        }
+
+    def _fetch_courses_worker(self, command, result_path):
+        process = None
+        try:
+            with self.worker_lock:
+                if self.closed.is_set():
+                    return
+                process = subprocess.Popen(
+                    command, cwd=self.app_dir, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    env=self._worker_env(),
+                )
+                self.course_process = process
+            code = process.wait(timeout=120)
+            payload = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else {}
+            if not isinstance(payload, dict):
+                raise ValueError("课程列表响应格式有误，请重新读取。")
+            courses = payload.get("courses")
+            detail = payload.get("error") or ""
+            self.course_results.put((code, courses, detail))
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            if process is not None:
+                terminate_worker(process)
+            self.course_results.put((1, None, str(exc)))
+        finally:
+            with self.worker_lock:
+                self.course_process = None
+            try:
+                result_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _show_courses_result(self, returncode, courses, detail):
+        self.fetch_courses_button.configure(state="normal")
+        if self.process is None:
+            self.start_button.configure(state="normal")
+            self.check_ai_button.configure(state="normal")
+        if (
+            returncode != 0 or not isinstance(courses, list)
+            or any(not isinstance(course, dict) or not course.get("courseId") for course in courses)
+        ):
+            self.status_var.set("读取课程失败")
+            self._append_log(detail or "读取课程失败，请检查登录配置和网络。")
+            messagebox.showerror(
+                "读取课程失败",
+                detail[-1800:] if detail else "登录失败或课程列表无法解析，请查看任务输出。",
+            )
+            return
+        self.status_var.set(f"已读取 {len(courses)} 门课程")
+        if not courses:
+            messagebox.showinfo("课程列表为空", "账号登录成功，但没有读取到可用课程。")
+            return
+        self._open_course_picker(courses)
+
+    def check_ai_connection(self):
+        if self.ai_check_pending or self.course_process is not None or self.process is not None:
+            return
+        try:
+            if self.values["provider"].get() not in {"AI", "SiliconFlow"}:
+                raise ValueError("请先选择 AI 或 SiliconFlow 并填写连接配置。")
+            self.save_config(show_message=False)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("无法测试 AI", str(exc))
+            return
+        self.ai_check_pending = True
+        self.ai_status_var.set("正在测试…")
+        self.check_ai_button.configure(state="disabled")
+        self.start_button.configure(state="disabled")
+        self.fetch_courses_button.configure(state="disabled")
+        result_path = self.app_dir / f".ai-check-{uuid.uuid4().hex}.json"
+        command = worker_command("--solo-ai-check", self.config_path)
+        command.extend(["--ai-output", str(result_path)])
+        threading.Thread(target=self._check_ai_worker, args=(command, result_path), daemon=True).start()
+
+    def _check_ai_worker(self, command, result_path):
+        process = None
+        try:
+            with self.worker_lock:
+                if self.closed.is_set():
+                    return
+                process = subprocess.Popen(
+                    command, cwd=self.app_dir, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    env=self._worker_env(),
+                )
+                self.ai_process = process
+            code = process.wait(timeout=90)
+            payload = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else {}
+            if not isinstance(payload, dict):
+                raise ValueError("AI 测试结果格式有误，请重新测试。")
+            success = code == 0 and payload.get("ok") is True
+            self.ai_results.put((success, payload.get("message") or "AI 测试进程未返回有效结果。"))
+        except subprocess.TimeoutExpired:
+            terminate_worker(process)
+            self.ai_results.put((False, "AI 连接测试超时（90 秒），已停止测试进程。请检查地址、代理和网络后重试。"))
+        except (OSError, ValueError) as exc:
+            if process is not None:
+                terminate_worker(process)
+            self.ai_results.put((False, f"无法完成 AI 测试：{exc}"))
+        finally:
+            with self.worker_lock:
+                self.ai_process = None
+            try:
+                result_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _show_ai_result(self, success, message):
+        self.ai_check_pending = False
+        self.ai_status_var.set("连接测试通过" if success else "连接测试失败")
+        self.check_ai_button.configure(state="normal")
+        if self.process is None:
+            self.start_button.configure(state="normal")
+            self.fetch_courses_button.configure(state="normal")
+        self._append_log(message)
+        if success:
+            messagebox.showinfo("AI 连接测试", message)
+        else:
+            messagebox.showerror("AI 连接测试", message)
+
+    def _open_course_picker(self, courses):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("选择课程")
+        dialog.geometry("820x520")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.minsize(600, 360)
+        body = ttk.Frame(dialog, padding=(14, 0, 14, 10))
+        body.pack(fill="both", expand=True)
+        listing = tk.Listbox(body, selectmode="extended", font=("Microsoft YaHei UI", 9))
+        scrollbar = ttk.Scrollbar(body, orient="vertical", command=listing.yview)
+        horizontal = ttk.Scrollbar(body, orient="horizontal", command=listing.xview)
+        listing.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+        listing.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        selected_ids = set(self.values["course_list"].get().split(","))
+        for course in courses:
+            listing.insert(
+                "end",
+                f"{course.get('title', '未命名课程')} | 教师: {course.get('teacher', '')} | "
+                f"课程ID: {course.get('courseId', '')} | 班级: {course.get('clazzId', '')}",
+            )
+            if str(course.get("courseId")) in selected_ids or "all" in selected_ids:
+                listing.selection_set(listing.size() - 1)
+
+        controls = ttk.Frame(dialog, padding=(14, 0, 14, 14))
+        controls.pack(fill="x")
+        ttk.Button(
+            controls, text="全部", command=lambda: listing.selection_set(0, "end")
+        ).pack(side="left")
+
+        def apply_selection():
+            indexes = listing.curselection()
+            ids = []
+            for index in indexes:
+                course_id = str(courses[index].get("courseId", "")).strip()
+                if course_id and course_id not in ids:
+                    ids.append(course_id)
+            if ids:
+                self.values["course_list"].set(",".join(ids))
+                try:
+                    self.save_config(show_message=False, validate_ai=False)
+                except (OSError, ValueError) as exc:
+                    messagebox.showerror("保存课程失败", str(exc), parent=dialog)
+                    return
+            else:
+                messagebox.showwarning("尚未选择课程", "请至少选择一门课程。", parent=dialog)
+                return
+            dialog.destroy()
+
+        ttk.Button(controls, text="使用所选课程", style="Primary.TButton", command=apply_selection).pack(side="right")
+        ttk.Button(controls, text="取消", command=dialog.destroy).pack(side="right", padx=(0, 8))
+
+    # ---------- 任务历史 ----------
+
+    def _history_path(self):
+        return self.app_dir / "history.json"
+
+    def _log_dir(self):
+        return self.app_dir / "logs"
+
+    def _load_history(self):
+        try:
+            data = json.loads(self._history_path().read_text(encoding="utf-8"))
+            self.history_entries = [entry for entry in data if isinstance(entry, dict)][: self.HISTORY_LIMIT]
+        except (OSError, ValueError):
+            self.history_entries = []
+        self._refresh_history()
+
+    def _write_history(self):
+        path = self._history_path()
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(
+            json.dumps(self.history_entries, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temp.replace(path)
+
+    def _record_history(self, **entry):
+        record = {
+            "id": uuid.uuid4().hex,
+            "started_at": beijing_now().strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": "",
+            "status": "running",
+            "courses": "",
+            "jobs": "",
+            "speed": "",
+            "video_mode": "",
+            "force_video_time": False,
+            "provider": "",
+            "exit_code": None,
+            "log_path": "",
+        }
+        record.update(entry)
+        self.history_entries.insert(0, record)
+        del self.history_entries[self.HISTORY_LIMIT:]
+        self.current_history_id = record["id"]
+        try:
+            self._write_history()
+        except OSError:
+            pass
+        self._refresh_history()
+        return record["id"]
+
+    def _update_history(self, **changes):
+        if not self.current_history_id:
+            return
+        for entry in self.history_entries:
+            if entry.get("id") == self.current_history_id:
+                entry.update(changes)
+                break
+        try:
+            self._write_history()
+        except OSError:
+            pass
+        self._refresh_history()
+
+    def _refresh_history(self):
+        tree = getattr(self, "history_tree", None)
+        if tree is None:
+            return
+        for item in tree.get_children():
+            tree.delete(item)
+        labels = {"running": "运行中", "success": "已完成", "failed": "异常", "stopped": "已停止"}
+        for entry in self.history_entries:
+            params = (
+                f"{entry.get('provider') or '无题库'} · "
+                f"{entry.get('jobs') or '?'} 线程 · {entry.get('speed') or '?'}x"
+            )
+            if entry.get("force_video_time"):
+                params += " · 完整重看"
+            tree.insert(
+                "",
+                "end",
+                iid=entry.get("id"),
+                values=(
+                    entry.get("started_at", ""),
+                    labels.get(entry.get("status"), entry.get("status", "")),
+                    entry.get("courses") or "全部课程",
+                    params,
+                    "" if entry.get("exit_code") is None else entry["exit_code"],
+                ),
+            )
+
+    def _selected_history(self):
+        selection = self.history_tree.selection()
+        if not selection:
+            messagebox.showinfo("任务历史", "请先选择一条任务记录。")
+            return None
+        target = selection[0]
+        return next((entry for entry in self.history_entries if entry.get("id") == target), None)
+
+    def open_history_log(self):
+        entry = self._selected_history()
+        if not entry:
+            return
+        path = Path(entry.get("log_path", ""))
+        if not path.is_file():
+            messagebox.showinfo("任务历史", "该任务没有可用日志。")
+            return
+        self._open_path(path)
+
+    def _open_path(self, path):
+        try:
+            if os.name == "nt":
+                os.startfile(str(path))
+            else:
+                subprocess.Popen(["xdg-open", str(path)])
+        except OSError as exc:
+            messagebox.showerror("无法打开", str(exc))
+
+    def open_log_dir(self):
+        directory = self._log_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        self._open_path(directory)
+
+    def rerun_history(self):
+        entry = self._selected_history()
+        if not entry:
+            return
+        if self.process and self.process.poll() is None:
+            messagebox.showinfo("任务运行中", "请先停止当前任务。")
+            return
+        self.values["course_list"].set(entry.get("courses") or "")
+        for key in ("jobs", "speed", "video_mode"):
+            if entry.get(key):
+                self.values[key].set(str(entry[key]))
+        self.values["force_video_time"].set(bool(entry.get("force_video_time")))
+        provider = entry.get("provider") or ""
+        self.values["provider"].set(provider or "关闭")
+        if provider:
+            choices = PROVIDER_CHOICES if provider in PROVIDER_CHOICES else (*PROVIDER_CHOICES, provider)
+            self.widgets["provider"].configure(values=choices)
+        self.tabs.select(1)
+        self.start_task()
+
+    # ---------- 任务执行 ----------
+
+    def start_task(self):
+        if self.ai_check_pending or self.course_process is not None:
+            return False
+        if self.process and self.process.poll() is None:
+            return False
+        try:
+            if not self.values["course_list"].get().strip():
+                raise ValueError("请先读取并选择课程，或填写课程 ID。")
+            if not self.values["use_cookies"].get() and not all(
+                self.values[key].get().strip() for key in ("username", "password")
+            ):
+                raise ValueError("请先填写账号和密码，或启用 Cookie 登录。")
+            if int(self.values["jobs"].get()) < 1:
+                raise ValueError("章节并发数必须大于等于 1。")
+            speed = float(self.values["speed"].get())
+            if not math.isfinite(speed) or not 1 <= speed <= 2:
+                raise ValueError("播放速度必须介于 1.0 和 2.0 之间。")
+            if self.values["notopen_action"].get() not in {"retry", "continue"}:
+                raise ValueError("请选择未开放任务点处理方式。")
+            if self.values["video_mode"].get() not in {"normal", "replay_all"}:
+                raise ValueError("请选择视频模式。")
+            if self.values["force_video_time"].get() and not messagebox.askyesno(
+                "已启用完整重看",
+                "“重看已完成音视频并累积完整时长”已勾选。\n"
+                "本次任务会把已看完的音视频从 0 秒重新播放，normal 续播不生效。\n\n"
+                "如只想续播未完成视频，请取消勾选。是否继续启动？",
+            ):
+                return False
+            self.save_config(show_message=False)
+            command = worker_command("--solo-worker", self.config_path)
+            self.task_log_path = self.app_dir / f".solo-run-{uuid.uuid4().hex}.log"
+            self.task_log = self.task_log_path.open("w+", encoding="utf-8", errors="replace")
+            command.extend(["--solo-log", str(self.task_log_path)])
+            self.process = subprocess.Popen(
+                command,
+                cwd=self.app_dir,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                env=self._worker_env(),
+            )
+        except (OSError, ValueError) as exc:
+            self._close_task_log()
+            self._append_log(f"启动失败：{exc}")
+            messagebox.showerror("无法启动任务", str(exc))
+            return False
+
+        self.stop_requested = False
+        self._record_history(
+            courses=self.values["course_list"].get().strip(),
+            jobs=self.values["jobs"].get().strip(),
+            speed=self.values["speed"].get().strip(),
+            video_mode=self.values["video_mode"].get(),
+            force_video_time=bool(self.values["force_video_time"].get()),
+            provider=self._tiku_values()["provider"],
+        )
+        self.status_var.set("任务运行中")
+        self.start_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.fetch_courses_button.configure(state="disabled")
+        self.check_ai_button.configure(state="disabled")
+        return True
+
+    def stop_task(self):
+        if self.process and self.process.poll() is None:
+            self.stop_requested = True
+            terminate_worker(self.process)
+            self.status_var.set("正在停止")
+
+    def close(self):
+        if self.after_id is not None:
+            try:
+                self.root.after_cancel(self.after_id)
+            except tk.TclError:
+                pass
+            self.after_id = None
+        if self.process and self.process.poll() is None:
+            if not messagebox.askyesno("退出", "任务仍在运行。退出将停止当前任务，是否继续？"):
+                return
+            self.stop_requested = True
+            terminate_worker(self.process)
+            self._finish_task(self.process.returncode, "stopped")
+        self.closed.set()
+        with self.worker_lock:
+            terminate_worker(self.course_process)
+            terminate_worker(self.ai_process)
+        self._close_task_log()
+        self.root.destroy()
+
+    def _close_task_log(self):
+        if self.task_log is not None:
+            try:
+                self.task_log.close()
+            except OSError:
+                pass
+            self.task_log = None
+        if self.task_log_path is not None:
+            try:
+                self.task_log_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.task_log_path = None
+
+    def _archive_task_log(self):
+        if self.task_log is not None:
+            try:
+                self.task_log.close()
+            except OSError:
+                pass
+            self.task_log = None
+        if self.task_log_path is None:
+            return ""
+        source = self.task_log_path
+        self.task_log_path = None
+        if not source.exists():
+            return ""
+        directory = self._log_dir()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            stamp = beijing_now().strftime("%Y%m%d-%H%M%S")
+            destination = directory / f"run-{stamp}-{uuid.uuid4().hex[:8]}.log"
+            os.replace(source, destination)
+            return str(destination)
+        except OSError:
+            return str(source)
+
+    def _finish_task(self, code, status):
+        log_path = self._archive_task_log()
+        code = code if isinstance(code, int) else None
+        self._update_history(
+            finished_at=beijing_now().strftime("%Y-%m-%d %H:%M:%S"),
+            status=status,
+            exit_code=code,
+            log_path=log_path,
+        )
+        self.current_history_id = None
+
+    def _poll_process(self):
+        if self.task_log is not None:
+            try:
+                for line in self.task_log.readlines():
+                    self._append_log(line.rstrip())
+            except (OSError, ValueError):
+                pass
+        while True:
+            try:
+                self._show_ai_result(*self.ai_results.get_nowait())
+            except queue.Empty:
+                break
+        while True:
+            try:
+                self._show_courses_result(*self.course_results.get_nowait())
+            except queue.Empty:
+                break
+        while True:
+            try:
+                self._append_log(self.output_queue.get_nowait())
+            except queue.Empty:
+                break
+        if self.process and self.process.poll() is not None:
+            code = self.process.returncode
+            status = "stopped" if self.stop_requested else ("success" if code == 0 else "failed")
+            self.status_var.set(f"任务已结束（退出码 {code}）")
+            self.start_button.configure(state="normal")
+            self.stop_button.configure(state="disabled")
+            self.process = None
+            self.fetch_courses_button.configure(state="normal")
+            self.check_ai_button.configure(state="normal")
+            self._finish_task(code, status)
+        self.after_id = self.root.after(250, self._poll_process)
+
+    def _append_log(self, line):
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", line + "\n")
+        line_count = int(self.log_text.index("end-1c").split(".")[0])
+        if line_count > 1200:
+            self.log_text.delete("1.0", f"{line_count - 1200}.0")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+
+def launch(app_dir, config_path):
+    root = tk.Tk()
+    SoloWindow(root, app_dir, config_path)
+    root.mainloop()

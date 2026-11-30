@@ -1,0 +1,176 @@
+import configparser
+import io
+import json
+from copy import deepcopy
+
+from cryptography.fernet import Fernet, InvalidToken
+from flask import current_app
+
+from .db import execute, query_all, query_one, utcnow
+
+DEFAULT_CONFIG = {
+    "common": {"use_cookies": False, "username": "", "password": "", "cookies": "", "user_agent": "", "course_list": "", "speed": 1.0,
+               "jobs": 1, "video_mode": "normal", "force_video_time": False,
+               "notopen_action": "retry", "retry_interval": 3.0,
+               "add_learning_count": False, "target_count": 100},
+    "tiku": {"provider": "", "check_llm_connection": False, "submit": False, "cover_rate": 0.9, "delay": 1.0,
+             "tokens": "", "url": "", "endpoint": "", "key": "", "model": "", "http_proxy": "",
+             "min_interval_seconds": 3, "likeapi_search": False, "likeapi_vision": True,
+             "likeapi_model": "glm-4.5-air", "likeapi_retry": True, "likeapi_retry_times": 3,
+             "go_authorization": "", "go_min_interval": 1.0, "go_retry_times": 3, "go_retry_backoff": 1.2,
+             "siliconflow_key": "", "siliconflow_model": "deepseek-ai/DeepSeek-R1",
+             "siliconflow_endpoint": "https://api.siliconflow.cn/v1/chat/completions",
+             "manual_mode_default": "batch", "manual_mode_separator": ";",
+             "true_list": "正确,对,√,是", "false_list": "错误,错,×,否,不对,不正确"},
+    "notification": {"provider": "", "url": "", "tg_chat_id": ""},
+}
+SECRET_FIELDS = {("common", "password"), ("common", "cookies"), ("tiku", "tokens"), ("tiku", "key"),
+                 ("tiku", "go_authorization"), ("tiku", "siliconflow_key"),
+                 ("notification", "url"), ("notification", "tg_chat_id")}
+BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
+               ("tiku", "check_llm_connection"), ("tiku", "submit"),
+               ("tiku", "likeapi_search"), ("tiku", "likeapi_vision"), ("tiku", "likeapi_retry")}
+INT_FIELDS = {("common", "jobs"), ("common", "target_count"), ("tiku", "min_interval_seconds"),
+              ("tiku", "likeapi_retry_times"), ("tiku", "go_retry_times")}
+VISIBLE_BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
+                       ("tiku", "check_llm_connection"), ("tiku", "submit")}
+
+
+def _normalize_config(config):
+    for section, key in INT_FIELDS:
+        if section in config and key in config[section]:
+            config[section][key] = int(float(config[section][key]))
+    return config
+
+
+def _fernet():
+    return Fernet(current_app.config["DATA_ENCRYPTION_KEY"].encode())
+
+
+def _decode_config(row):
+    config = deepcopy(DEFAULT_CONFIG)
+    if not row:
+        return config
+    try:
+        stored = json.loads(_fernet().decrypt(row["encrypted_config"]).decode())
+    except (InvalidToken, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError("无法解密用户配置，请检查 CHAOXING_ENCRYPTION_KEY 是否改变") from exc
+    for section, values in stored.items():
+        if section in config and isinstance(values, dict):
+            config[section].update(values)
+    return _normalize_config(config)
+
+
+def ensure_default_profile(user_id):
+    row = query_one("SELECT id,is_active FROM config_profiles WHERE user_id=? AND name='默认配置' ORDER BY id LIMIT 1", (user_id,))
+    if row:
+        if not row["is_active"] and not query_one("SELECT id FROM config_profiles WHERE user_id=? AND is_active=1", (user_id,)):
+            execute("UPDATE config_profiles SET is_active=1 WHERE id=?", (row["id"],))
+        return row["id"]
+    legacy = query_one("SELECT encrypted_config,updated_at FROM user_configs WHERE user_id=?", (user_id,))
+    config = _decode_config(legacy) if legacy else deepcopy(DEFAULT_CONFIG)
+    encrypted = _fernet().encrypt(json.dumps(config, ensure_ascii=False).encode())
+    now = utcnow()
+    cursor = execute("INSERT INTO config_profiles(user_id,name,encrypted_config,created_at,updated_at) VALUES(?,?,?,?,?)",
+                     (user_id, "默认配置", encrypted, now, now))
+    return cursor.lastrowid
+
+
+def load_profile(user_id, profile_id=None):
+    if profile_id is None:
+        ensure_default_profile(user_id)
+        row = query_one("SELECT * FROM config_profiles WHERE user_id=? AND is_active=1 ORDER BY id LIMIT 1", (user_id,))
+    else:
+        row = query_one("SELECT * FROM config_profiles WHERE id=? AND user_id=? AND is_active=1", (profile_id, user_id))
+    if not row:
+        raise ValueError("配置不存在或已删除")
+    return row, _decode_config(row)
+
+
+def list_profiles(user_id):
+    ensure_default_profile(user_id)
+    return query_all("SELECT id,name,created_at,updated_at FROM config_profiles WHERE user_id=? AND is_active=1 ORDER BY id", (user_id,))
+
+
+def save_profile(user_id, profile_id, config):
+    row, _ = load_profile(user_id, profile_id)
+    config = _normalize_config(deepcopy(config))
+    encrypted = _fernet().encrypt(json.dumps(config, ensure_ascii=False).encode())
+    execute("UPDATE config_profiles SET encrypted_config=?,updated_at=? WHERE id=? AND user_id=?",
+            (encrypted, utcnow(), row["id"], user_id))
+    execute("INSERT INTO user_configs(user_id,encrypted_config,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET encrypted_config=excluded.encrypted_config,updated_at=excluded.updated_at",
+            (user_id, encrypted, utcnow()))
+
+
+def load_config(user_id):
+    return load_profile(user_id)[1]
+
+
+def public_config(config):
+    data = deepcopy(config)
+    for section, key in SECRET_FIELDS:
+        data[section][key] = ""
+        data[section][f"{key}_configured"] = bool(config[section].get(key))
+    return data
+
+
+def parse_form(form, existing):
+    config = deepcopy(existing)
+    for section, defaults in DEFAULT_CONFIG.items():
+        for key, default in defaults.items():
+            field = f"{section}.{key}"
+            if field not in form and (section, key) not in VISIBLE_BOOL_FIELDS:
+                continue
+            if (section, key) in SECRET_FIELDS and not form.get(field, "").strip():
+                continue
+            raw = form.get(field, "")
+            if (section, key) in BOOL_FIELDS:
+                value = field in form
+            elif (section, key) in INT_FIELDS:
+                value = int(float(raw))
+            elif isinstance(default, float):
+                value = float(raw)
+            else:
+                value = raw.strip()
+            config[section][key] = value
+    validate_config(config)
+    return _normalize_config(config)
+
+
+def validate_config(config):
+    common = config["common"]
+    if common["use_cookies"] and not common.get("cookies", "").strip():
+        raise ValueError("Cookie 登录已启用，请填写 Cookie 字符串")
+    if not common["use_cookies"] and (not common["username"] or not common["password"]):
+        raise ValueError("账号密码登录时，手机号和密码不能为空")
+    if not 1 <= int(common["jobs"]) <= 16:
+        raise ValueError("并发章节数必须在 1 到 16 之间")
+    if not 1.0 <= float(common["speed"]) <= 2.0:
+        raise ValueError("播放速度必须在 1.0 到 2.0 之间")
+    if common["video_mode"] not in {"normal", "replay_all"}:
+        raise ValueError("视频模式无效")
+    if common["notopen_action"] not in {"retry", "continue"}:
+        raise ValueError("Web 模式不支持需要终端输入的 ask 选项")
+    if config["tiku"]["provider"] == "TikuManual":
+        raise ValueError("Web 模式不支持命令行手动题库")
+
+
+def save_config(user_id, config):
+    profile_id = ensure_default_profile(user_id)
+    save_profile(user_id, profile_id, config)
+
+
+def write_ini(config, path):
+    parser = configparser.ConfigParser(interpolation=None)
+    config = _normalize_config(deepcopy(config))
+    for section, values in config.items():
+        parser[section] = {key: _ini_value(value) for key, value in values.items()}
+    with path.open("w", encoding="utf-8") as handle:
+        parser.write(handle)
+
+
+def _ini_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
