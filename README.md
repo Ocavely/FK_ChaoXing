@@ -275,17 +275,9 @@ python -m unittest discover -s tests -v
 
 当前测试覆盖单/多任务调度、播放速度传递、交互输入校验，以及混合 PPT/视频章节的复核与漏刷回归场景。真实平台登录和学习效果仍需使用者以自己的账号在本机验收。
 
-## :heart: 上游项目与贡献者
 
-本独立源码仓库从当前改进版源码快照重新初始化，不附带上游提交历史。以下统计和贡献者列表来自原项目 [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing)，感谢原作者及所有上游贡献者。
-
-![Alt](https://repobeats.axiom.co/api/embed/d3931e84b4b2f17cbe60cafedb38114bdf9931cb.svg "Repobeats analytics image")
-
-<a style="margin-top: 15px" href="https://github.com/Samueli924/chaoxing/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Samueli924/chaoxing" />
-</a>
 
 ## :warning: 免责声明
 - 本仓库基于采用 GPL-3.0 的上游源码，并继续按 [GPL-3.0 License](LICENSE) 发布。分发本项目或衍生版本时，请遵守许可证并保留相应的许可证与源码义务。
 - 本代码仅用于学习、研究和技术交流。使用者应遵守所在地区法律法规、平台服务条款和学校相关规定。
-- 他人或组织使用本代码进行的任何**违法行为**与本人无关
+- 他人或组织使用本代码进行的任何**违法行为**与本人无
