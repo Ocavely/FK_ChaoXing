@@ -1,0 +1,65 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import icon %}
+{% block title %}任务队列 · 学习任务台{% endblock %}
+{% block content %}
+<div class="page-head queue-head">
+  <div><h1>{{ '全站任务队列' if scope == 'all' else '任务队列' }}</h1><p>{{ total }} 条队列记录 · 按北京时间运行</p></div>
+  <div class="queue-actions">
+    {% if g.user.role == 'admin' %}
+    <nav class="segment" aria-label="队列范围">
+      <a href="{{ url_for('task_queue.index') }}"{% if scope == 'mine' %} aria-current="page"{% endif %}>我的队列</a>
+      <a href="{{ url_for('task_queue.index', scope='all') }}"{% if scope == 'all' %} aria-current="page"{% endif %}>全站队列</a>
+    </nav>
+    {% endif %}
+    <a class="btn ghost" href="{{ url_for('task_queue.index', scope=scope, page=page) }}">{{ icon('refresh') }}刷新</a>
+  </div>
+</div>
+{% if items %}
+<div class="queue-columns" aria-hidden="true"><span>配置档案</span><span>下次运行时段</span><span>队列状态</span><span>操作</span></div>
+<ul class="queue-list" aria-label="{{ '全站队列' if scope == 'all' else '我的队列' }}">
+  {% for item in items %}
+  <li class="queue-row{% if item.queue_state == 'paused' %} is-paused{% endif %}">
+    <div class="queue-profile">
+      <strong>{{ item.name }}</strong>
+      <small class="block">{% if scope == 'all' %}{{ item.username }} · {% endif %}#{{ item.id }}</small>
+      {% if item.last_task_id %}<a class="last-run" href="{{ url_for('dashboard.task_detail', task_id=item.last_task_id) }}">上次任务 #{{ item.last_task_id }}</a>{% endif %}
+    </div>
+    <div class="queue-window">
+      <span class="sr-only">下次运行时段：</span>
+      {% if item.start %}
+      {% set begin = item.start.hour * 60 + item.start.minute %}
+      {% set end = item.end.hour * 60 + item.end.minute %}
+      <div class="slot-time">
+        <div class="slot-clock">{{ icon('clock') }}<time datetime="{{ item.start.isoformat() }}" class="queue-hours">{{ item.start.strftime('%H:%M') }} 至 {{ item.end.strftime('%H:%M') }}</time></div>
+        <small class="block">{{ item.start.strftime('%Y-%m-%d') }}</small>
+        <svg class="slot-track" viewBox="0 0 1440 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <path class="slot-ticks" d="M360 0v8m360-8v8m360-8v8" vector-effect="non-scaling-stroke"></path>
+          <rect class="slot-fill" x="{{ begin }}" width="{{ end - begin }}" height="8"></rect>
+        </svg>
+      </div>
+      {% else %}<span class="muted">暂无运行时段</span>{% endif %}
+    </div>
+    <div class="queue-status"><span class="status {{ 'stopped' if item.queue_state == 'paused' else 'queued' }}"><i aria-hidden="true"></i>{{ item.label }}</span></div>
+    <div class="queue-actions">
+      {% set commands = [('resume','恢复')] if item.queue_state == 'paused' else [('pause','暂停')] %}
+      {% for action, label in (commands + [('defer','顺延')] if item.ready else []) + [('cancel','移出队列')] %}
+      <form method="post" action="{{ url_for('task_queue.edit', entry_id=item.id, action=action, scope=scope) }}"{% if action == 'cancel' %} data-confirm="确认移出队列，停止后续时段的启动？已运行的任务不受影响。"{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn {{ 'danger queue-remove' if action == 'cancel' else 'ghost' }}" type="submit" aria-label="{{ label }}：{{ item.name }} #{{ item.id }}">{{ icon({'resume':'play','pause':'pause','defer':'defer','cancel':'trash'}[action]) }}{{ label }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="queue-empty empty">{{ icon('queue') }}<strong>暂无等待请求</strong><a href="{{ url_for('dashboard.index') }}">返回任务总览</a></div>
+{% endif %}
+{% if page > 1 or has_next %}
+<nav class="pagination" aria-label="队列分页">
+  {% if page > 1 %}<a class="btn ghost" href="{{ url_for('task_queue.index', scope=scope, page=page-1) }}">上一页</a>{% endif %}
+  <span>第 {{ page }} 页</span>
+  {% if has_next %}<a class="btn ghost" href="{{ url_for('task_queue.index', scope=scope, page=page+1) }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

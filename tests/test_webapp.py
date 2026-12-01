@@ -1,9 +1,10 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cryptography.fernet import Fernet
 from werkzeug.security import generate_password_hash
@@ -11,6 +12,7 @@ from werkzeug.security import generate_password_hash
 from webapp import create_app
 from webapp.config_service import DEFAULT_CONFIG, load_config, save_config, write_ini, parse_form
 from webapp.db import execute, query_one, utcnow
+from api.timeutil import BEIJING
 
 
 class WebAppTestCase(unittest.TestCase):
@@ -48,6 +50,23 @@ class WebAppTestCase(unittest.TestCase):
 
     def login(self, username, password):
         return self.client.post("/login", data={"username": username, "password": password, "csrf_token": self.csrf()}, follow_redirects=True)
+
+    def configure_profile(self, schedule_windows=None):
+        with self.app.app_context():
+            user_id = query_one("SELECT id FROM users WHERE username='alice'")["id"]
+            config = {section: values.copy() for section, values in DEFAULT_CONFIG.items()}
+            config["common"].update({"username": "13800000000", "password": "AlicePass123"})
+            save_config(user_id, config)
+            profile_id = query_one(
+                "SELECT id FROM config_profiles WHERE user_id=? AND is_active=1", (user_id,)
+            )["id"]
+            if schedule_windows is not None:
+                execute(
+                    "INSERT INTO task_schedules(user_id,profile_id,windows,enabled,updated_at) "
+                    "VALUES(?,?,?,?,?)",
+                    (user_id, profile_id, schedule_windows, int(bool(schedule_windows)), utcnow()),
+                )
+        return user_id, profile_id
 
     def test_login_and_admin_authorization(self):
         response = self.login("alice", "AlicePass123")
@@ -190,6 +209,39 @@ class WebAppTestCase(unittest.TestCase):
         with self.client.session_transaction() as session:
             self.assertIn("最多同时运行 1 个活动任务", session.get("_flashes", []).__str__())
 
+    def test_same_profile_cannot_start_concurrently_even_with_higher_user_quota(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile()
+        with self.app.app_context():
+            execute("UPDATE users SET max_active_tasks=2 WHERE id=?", (user_id,))
+            execute(
+                "INSERT INTO tasks(user_id,status,profile_id,log_path,created_at) VALUES(?,?,?,?,?)",
+                (user_id, "running", profile_id, "/tmp/active-profile.log", utcnow()),
+            )
+        response = self.client.post(
+            "/tasks",
+            data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已有活动任务".encode(), response.data)
+        with self.app.app_context():
+            count = query_one("SELECT COUNT(*) AS count FROM tasks WHERE profile_id=?", (profile_id,))["count"]
+        self.assertEqual(count, 1)
+
+    def test_database_prevents_duplicate_active_tasks_for_same_profile(self):
+        with self.app.app_context():
+            user_id, profile_id = self.configure_profile()
+            execute(
+                "INSERT INTO tasks(user_id,status,profile_id,log_path,created_at) VALUES(?,?,?,?,?)",
+                (user_id, "running", profile_id, "/tmp/first.log", utcnow()),
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                execute(
+                    "INSERT INTO tasks(user_id,status,profile_id,log_path,created_at) VALUES(?,?,?,?,?)",
+                    (user_id, "queued", profile_id, "/tmp/second.log", utcnow()),
+                )
+
     def test_profile_schedule_is_saved_from_settings(self):
         self.login("alice", "AlicePass123")
         self.client.get("/settings")
@@ -213,49 +265,40 @@ class WebAppTestCase(unittest.TestCase):
             self.assertEqual(schedule["windows"], '[["14:00", "15:00"], ["17:00", "17:30"]]')
             self.assertEqual(schedule["enabled"], 1)
 
-    def test_due_window_starts_only_once_per_day(self):
+    def test_schedule_configuration_alone_never_starts_task(self):
         self.login("alice", "AlicePass123")
-        self.client.get("/settings")
-        with self.app.app_context():
-            user_id = query_one("SELECT id FROM users WHERE username='alice'")["id"]
-            profile_id = query_one(
-                "SELECT id FROM config_profiles WHERE user_id=? AND is_active=1", (user_id,)
-            )["id"]
-            execute(
-                "INSERT INTO task_schedules(user_id,profile_id,windows,enabled,updated_at) VALUES(?,?,?,?,?)",
-                (user_id, profile_id, '[["14:00", "15:00"]]', 1, utcnow()),
-            )
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
         from webapp.scheduler import run_due_schedules
         with patch("webapp.scheduler._start_scheduled_task", return_value=None) as start:
             with self.app.app_context():
-                self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 4, 14, 30)), [None])
-                self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 4, 14, 45)), [])
-            start.assert_called_once_with(user_id, profile_id)
-
-    def test_due_window_uses_beijing_time_for_utc_clock(self):
-        self.login("alice", "AlicePass123")
-        self.client.get("/settings")
-        with self.app.app_context():
-            user_id = query_one("SELECT id FROM users WHERE username='alice'")["id"]
-            profile_id = query_one(
-                "SELECT id FROM config_profiles WHERE user_id=? AND is_active=1", (user_id,)
-            )["id"]
-            execute(
-                "INSERT INTO task_schedules(user_id,profile_id,windows,enabled,updated_at) VALUES(?,?,?,?,?)",
-                (user_id, profile_id, '[["14:00", "15:00"]]', 1, utcnow()),
-            )
-        from webapp.scheduler import run_due_schedules
-        with patch("webapp.scheduler._start_scheduled_task", return_value=None) as start:
-            with self.app.app_context():
-                # 06:30 UTC = 14:30 北京时间，应命中 14:00-15:00 时段。
+                self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 4, 14, 30)), [])
+                start.assert_not_called()
                 self.assertEqual(
-                    run_due_schedules(
-                        self.app,
-                        datetime(2026, 11, 4, 6, 30, tzinfo=timezone.utc),
-                    ),
-                    [None],
+                    query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (user_id,))["count"],
+                    0,
                 )
-            start.assert_called_once_with(user_id, profile_id)
+                self.assertEqual(query_one("SELECT COUNT(*) AS count FROM schedule_runs")["count"], 0)
+
+    def test_manual_request_uses_beijing_time_for_utc_clock(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
+        fixed = datetime(2026, 11, 4, 13, 0, tzinfo=BEIJING)
+        with patch("webapp.dashboard.beijing_now", return_value=fixed):
+            self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+            )
+        with self.app.app_context():
+            request_id = query_one("SELECT id FROM schedule_runs WHERE task_id IS NULL")["id"]
+        from webapp.scheduler import run_due_schedules
+        with patch("webapp.scheduler._start_scheduled_task", return_value=77) as start:
+            with self.app.app_context():
+                self.assertEqual(
+                    run_due_schedules(self.app, datetime(2026, 11, 4, 6, 30, tzinfo=timezone.utc)),
+                    [77],
+                )
+            start.assert_called_once_with(user_id, profile_id, request_id,
+                                          datetime(2026, 11, 4, 6, 30, tzinfo=timezone.utc))
 
     def test_dashboard_renders_utc_timestamp_as_beijing_time(self):
         self.login("alice", "AlicePass123")
@@ -274,22 +317,314 @@ class WebAppTestCase(unittest.TestCase):
 
     def test_failed_window_start_can_retry_before_window_ends(self):
         self.login("alice", "AlicePass123")
-        self.client.get("/settings")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
         with self.app.app_context():
-            user_id = query_one("SELECT id FROM users WHERE username='alice'")["id"]
-            profile_id = query_one(
-                "SELECT id FROM config_profiles WHERE user_id=? AND is_active=1", (user_id,)
-            )["id"]
+            schedule_id = query_one("SELECT id FROM task_schedules WHERE profile_id=?", (profile_id,))["id"]
             execute(
-                "INSERT INTO task_schedules(user_id,profile_id,windows,enabled,updated_at) VALUES(?,?,?,?,?)",
-                (user_id, profile_id, '[["14:00", "15:00"]]', 1, utcnow()),
+                "INSERT INTO schedule_runs(schedule_id,run_date,window_index,created_at,queue_state) VALUES(?,?,?,?,'waiting')",
+                (schedule_id, "2026-11-04", 0, utcnow()),
             )
         from webapp.scheduler import run_due_schedules
-        with patch("webapp.scheduler._start_scheduled_task", side_effect=[RuntimeError("spawn failed"), None]):
+        with patch("webapp.scheduler._start_scheduled_task", side_effect=[RuntimeError("spawn failed"), 78]):
             with self.app.app_context():
                 now = datetime(2026, 11, 4, 14, 30)
                 self.assertEqual(run_due_schedules(self.app, now), [])
-                self.assertEqual(run_due_schedules(self.app, now), [None])
+                self.assertEqual(run_due_schedules(self.app, now), [78])
+
+    def test_scheduled_start_waits_for_same_profile_to_finish(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
+        with self.app.app_context():
+            schedule_id = query_one("SELECT id FROM task_schedules WHERE profile_id=?", (profile_id,))["id"]
+            execute(
+                "INSERT INTO schedule_runs(schedule_id,run_date,window_index,created_at,queue_state) VALUES(?,?,?,?,'waiting')",
+                (schedule_id, "2026-11-04", 0, utcnow()),
+            )
+            request_id = query_one("SELECT id FROM schedule_runs WHERE task_id IS NULL")["id"]
+            active_task = execute(
+                "INSERT INTO tasks(user_id,status,profile_id,log_path,created_at) VALUES(?,?,?,?,?)",
+                (user_id, "running", profile_id, "/tmp/manual.log", utcnow()),
+            )
+        from webapp.scheduler import run_due_schedules
+        with patch("webapp.scheduler.subprocess.Popen", return_value=Mock(pid=43212)) as start, \
+             patch.object(Path, "symlink_to"):
+            with self.app.app_context():
+                now = datetime(2026, 11, 4, 14, 30, tzinfo=BEIJING)
+                self.assertEqual(run_due_schedules(self.app, now), [])
+                start.assert_not_called()
+                execute("UPDATE tasks SET status='success' WHERE id=?", (active_task.lastrowid,))
+                task_id, = run_due_schedules(self.app, now)
+                self.assertEqual(run_due_schedules(self.app, now), [])
+                row = query_one("SELECT task_id,queue_state,run_date FROM schedule_runs WHERE id=?", (request_id,))
+                self.assertEqual(tuple(row), (None, "waiting", "2026-11-05"))
+                self.assertIsNotNone(query_one("SELECT id FROM schedule_runs WHERE task_id=?", (task_id,)))
+                execute("DELETE FROM tasks WHERE id=?", (task_id,))
+                self.assertEqual(run_due_schedules(self.app, now), [])
+                start.assert_called_once()
+
+    def test_manual_start_outside_schedule_reserves_next_window(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
+        fixed = datetime(2026, 11, 4, 13, 0, tzinfo=BEIJING)
+        with patch("webapp.dashboard.beijing_now", return_value=fixed), \
+             patch("webapp.dashboard.subprocess.Popen") as popen:
+            response = self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+                follow_redirects=True,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已加入任务队列".encode(), response.data)
+        popen.assert_not_called()
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (user_id,))["count"],
+                0,
+            )
+            reservation = query_one(
+                "SELECT run_date,window_index,task_id FROM schedule_runs"
+            )
+            self.assertEqual(reservation["run_date"], "2026-11-04")
+            self.assertEqual(reservation["window_index"], 0)
+            self.assertIsNone(reservation["task_id"])
+
+    def test_repeated_manual_start_does_not_duplicate_waiting_request(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
+        fixed = datetime(2026, 11, 4, 13, 0, tzinfo=BEIJING)
+        with patch("webapp.dashboard.beijing_now", return_value=fixed):
+            self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+            )
+            response = self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+                follow_redirects=True,
+            )
+        self.assertIn("已在任务队列中".encode(), response.data)
+        with self.app.app_context():
+            self.assertEqual(query_one("SELECT COUNT(*) AS count FROM schedule_runs")["count"], 1)
+            self.assertEqual(
+                query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (user_id,))["count"],
+                0,
+            )
+
+    def test_editing_schedule_keeps_pending_request_and_clearing_pauses_it(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
+        fixed = datetime(2026, 11, 4, 13, 0, tzinfo=BEIJING)
+        form = {"csrf_token": self.csrf(), "action": "schedule", "profile_id": profile_id}
+        with patch("webapp.dashboard.beijing_now", return_value=fixed):
+            self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+            )
+            with self.app.app_context():
+                request_id = query_one("SELECT id FROM schedule_runs WHERE queue_state='waiting'")["id"]
+            response = self.client.post("/settings", data={**form, "schedule_windows": "17:00-17:30"})
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("17:00 至 17:30".encode(), self.client.get("/queue").data)
+            response = self.client.post("/settings", data={**form, "schedule_windows": ""})
+            self.assertEqual(response.status_code, 302)
+        self.assertIn("未设置运行时段".encode(), self.client.get("/queue").data)
+        with self.app.app_context():
+            pending = query_one("SELECT id,queue_state FROM schedule_runs")
+            self.assertEqual(tuple(pending), (request_id, "paused"))
+            self.assertEqual(
+                query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (user_id,))["count"],
+                0,
+            )
+
+    def enqueue_for_alice(self, windows='[["14:00", "15:00"], ["17:00", "17:30"]]'):
+        self.login("alice", "AlicePass123")
+        _, profile_id = self.configure_profile(windows)
+        with patch("webapp.dashboard.beijing_now", return_value=datetime(2026, 11, 4, 13, 0, tzinfo=BEIJING)):
+            self.client.post("/tasks", data={"csrf_token": self.csrf(), "profile_id": profile_id})
+        with self.app.app_context():
+            return query_one("SELECT id FROM schedule_runs WHERE queue_state='waiting'")["id"]
+
+    def test_queue_keeps_same_entry_across_dates_and_successful_starts_until_removed(self):
+        from webapp.scheduler import run_due_schedules
+
+        entry_id = self.enqueue_for_alice()
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen", return_value=Mock(pid=43212)) as spawn, \
+             patch.object(Path, "symlink_to"):
+            user_id = query_one("SELECT id FROM users WHERE username='alice'")["id"]
+            blocker = execute("INSERT INTO tasks(user_id,status,log_path,created_at) VALUES(?,'running','',?)",
+                              (user_id, utcnow())).lastrowid
+            for clock, expected in (
+                ("2026-11-04T14:30", ("2026-11-04", 0)),
+                ("2026-11-04T15:00", ("2026-11-04", 1)),
+                ("2026-11-04T17:30", ("2026-11-05", 0)),
+            ):
+                self.assertEqual(run_due_schedules(self.app, datetime.fromisoformat(clock + "+08:00")), [])
+                row = query_one("SELECT run_date,window_index FROM schedule_runs WHERE id=? AND queue_state='waiting'",
+                                (entry_id,))
+                self.assertEqual(tuple(row), expected)
+            spawn.assert_not_called()
+            execute("UPDATE tasks SET status='success' WHERE id=?", (blocker,))
+            for clock, expected in (
+                ("2026-11-05T14:00", ("2026-11-05", 1)),
+                ("2026-11-05T17:10", ("2026-11-06", 0)),
+                ("2026-11-06T14:05", ("2026-11-06", 1)),
+            ):
+                now = datetime.fromisoformat(clock + "+08:00")
+                task_id, = run_due_schedules(self.app, now)
+                execute("UPDATE tasks SET status='success' WHERE id=?", (task_id,))
+                self.assertEqual(run_due_schedules(self.app, now), [])
+                row = query_one("SELECT run_date,window_index FROM schedule_runs WHERE id=? AND queue_state='waiting'",
+                                (entry_id,))
+                self.assertEqual(tuple(row), expected)
+            self.client.post(f"/queue/{entry_id}/cancel", data={"csrf_token": self.csrf()})
+            self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 6, 17, 10, tzinfo=BEIJING)), [])
+            self.assertEqual(spawn.call_count, 3)
+
+    def test_queue_recovers_into_an_open_window_after_missing_previous_window(self):
+        from webapp.scheduler import run_due_schedules
+
+        self.enqueue_for_alice()
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen", return_value=Mock(pid=43212)) as spawn, \
+             patch.object(Path, "symlink_to"):
+            self.assertEqual(len(run_due_schedules(self.app, datetime(2026, 11, 4, 17, 15, tzinfo=BEIJING))), 1)
+            row = query_one("SELECT window_index,queue_state FROM schedule_runs WHERE task_id IS NOT NULL")
+            self.assertEqual(tuple(row), (1, None))
+            spawn.assert_called_once()
+
+    def test_queue_rolls_forward_when_worker_cannot_launch(self):
+        from webapp.scheduler import run_due_schedules
+
+        entry_id = self.enqueue_for_alice()
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen", side_effect=OSError("spawn failed")), \
+             patch.object(Path, "symlink_to"), self.assertLogs(self.app.logger, level="ERROR"):
+            self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 4, 14, 0, tzinfo=BEIJING)), [])
+            row = query_one("SELECT queue_state,window_index,task_id FROM schedule_runs WHERE id=?", (entry_id,))
+            self.assertEqual(tuple(row), ("waiting", 1, None))
+
+    def test_queue_pause_defer_resume_and_cancel(self):
+        from webapp.scheduler import run_due_schedules
+
+        entry_id = self.enqueue_for_alice()
+        csrf = {"csrf_token": self.csrf()}
+        active_window_time = datetime(2026, 11, 4, 14, 30, tzinfo=BEIJING)
+        with patch("webapp.task_queue.beijing_now", return_value=active_window_time):
+            self.assertIn("等待启动".encode(), self.client.get("/queue").data)
+            paused = self.client.post(f"/queue/{entry_id}/pause", data=csrf, follow_redirects=True)
+        self.assertIn("已暂停".encode(), paused.data)
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen") as spawn:
+            self.assertEqual(run_due_schedules(self.app, active_window_time), [])
+            spawn.assert_not_called()
+        with patch("webapp.task_queue.beijing_now", return_value=active_window_time):
+            deferred = self.client.post(f"/queue/{entry_id}/defer", data=csrf, follow_redirects=True)
+            self.assertIn("17:00 至 17:30".encode(), deferred.data)
+            self.assertIn("已暂停".encode(), deferred.data)
+        expired = datetime(2026, 11, 4, 18, 0, tzinfo=BEIJING)
+        with patch("webapp.task_queue.beijing_now", return_value=expired):
+            resumed = self.client.post(f"/queue/{entry_id}/resume", data=csrf, follow_redirects=True)
+        self.assertIn(b"2026-11-05", resumed.data)
+        self.assertIn("等待时段".encode(), resumed.data)
+        canceled = self.client.post(f"/queue/{entry_id}/cancel", data=csrf, follow_redirects=True)
+        self.assertIn("暂无等待请求".encode(), canceled.data)
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen") as spawn:
+            self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 5, 14, 30, tzinfo=BEIJING)), [])
+            spawn.assert_not_called()
+
+    def test_queue_admin_scope_is_explicit_and_csrf_protected(self):
+        entry_id = self.enqueue_for_alice()
+        self.assertEqual(self.client.get("/queue?scope=all").status_code, 403)
+        self.client.post("/logout", data={"csrf_token": self.csrf()})
+        self.login("admin", "AdminPass123")
+        self.assertIn("暂无等待请求".encode(), self.client.get("/queue").data)
+        self.assertEqual(self.client.post(f"/queue/{entry_id}/cancel", data={"csrf_token": self.csrf()}).status_code, 404)
+        self.assertIn(b"alice", self.client.get("/queue?scope=all").data)
+        self.assertEqual(self.client.post(f"/queue/{entry_id}/cancel?scope=all").status_code, 400)
+        response = self.client.post(f"/queue/{entry_id}/cancel?scope=all",
+                                    data={"csrf_token": self.csrf()}, follow_redirects=True)
+        self.assertIn("已移出队列".encode(), response.data)
+
+    def test_queue_upgrade_pauses_old_manual_requests_and_keeps_existing_quotas(self):
+        from webapp.db import audit, init_db
+        from webapp.scheduler import run_due_schedules
+
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"], ["17:00", "17:30"]]')
+        with self.app.app_context():
+            schedule_id = query_one("SELECT id FROM task_schedules WHERE profile_id=?", (profile_id,))["id"]
+            day = query_one("SELECT date('now','+8 hours') AS day")["day"]
+            execute("UPDATE users SET max_profiles=10,max_active_tasks=5 WHERE id=?", (user_id,))
+            execute("DROP INDEX idx_schedule_pending")
+            execute("ALTER TABLE schedule_runs DROP COLUMN queue_state")
+            for index in (0, 1):
+                execute(
+                    "INSERT INTO schedule_runs(schedule_id,run_date,window_index,created_at) VALUES(?,?,?,?)",
+                    (schedule_id, day, index, utcnow()),
+                )
+            audit("waiting_task_requested", "schedule", schedule_id,
+                  {"starts_at": f"{day}T14:00:00+08:00", "window_index": 0}, user_id)
+            init_db()
+            self.assertEqual(query_one("SELECT queue_state FROM schedule_runs WHERE window_index=0")[0], "paused")
+            self.assertIsNone(query_one("SELECT queue_state FROM schedule_runs WHERE window_index=1")[0])
+            self.assertEqual(tuple(query_one("SELECT max_profiles,max_active_tasks FROM users WHERE id=?", (user_id,))), (10, 5))
+            with patch("webapp.scheduler.subprocess.Popen") as spawn:
+                for clock in ("14:30", "17:15"):
+                    self.assertEqual(run_due_schedules(self.app, datetime.fromisoformat(f"{day}T{clock}+08:00")), [])
+                spawn.assert_not_called()
+
+    def test_manual_start_without_schedule_runs_immediately(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile()
+        process = Mock(pid=43211)
+        with patch("webapp.dashboard.subprocess.Popen", return_value=process) as popen, \
+             patch.object(Path, "symlink_to", return_value=None):
+            response = self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+                follow_redirects=False,
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(popen.call_count, 1)
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (user_id,))["count"],
+                1,
+            )
+            self.assertEqual(query_one("SELECT COUNT(*) AS count FROM schedule_runs")["count"], 0)
+
+    def test_manual_start_inside_window_claims_window_and_blocks_auto_duplicate(self):
+        self.login("alice", "AlicePass123")
+        user_id, profile_id = self.configure_profile('[["14:00", "15:00"]]')
+        fixed = datetime(2026, 11, 4, 14, 30, tzinfo=BEIJING)
+        process = Mock(pid=43210)
+        with patch("webapp.dashboard.beijing_now", return_value=fixed), \
+             patch("webapp.scheduler.beijing_now", return_value=fixed), \
+             patch("webapp.dashboard.subprocess.Popen", return_value=process) as popen, \
+             patch.object(Path, "symlink_to", return_value=None):
+            response = self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+                follow_redirects=False,
+            )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(popen.call_count, 1)
+        with self.app.app_context():
+            task = query_one("SELECT id FROM tasks WHERE user_id=?", (user_id,))
+            run = query_one("SELECT task_id FROM schedule_runs WHERE queue_state IS NULL")
+            self.assertEqual(run["task_id"], task["id"])
+            self.assertEqual(query_one("SELECT run_date FROM schedule_runs WHERE queue_state='waiting'")[0], "2026-11-05")
+            execute("UPDATE tasks SET status='success' WHERE id=?", (task["id"],))
+        with patch("webapp.dashboard.beijing_now", return_value=fixed), \
+             patch("webapp.dashboard.subprocess.Popen") as second_popen:
+            response = self.client.post(
+                "/tasks",
+                data={"csrf_token": self.csrf(), "profile_id": str(profile_id)},
+                follow_redirects=True,
+            )
+        self.assertIn("已在任务队列中".encode(), response.data)
+        second_popen.assert_not_called()
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (user_id,))["count"],
+                1,
+            )
 
     def test_float_integer_config_is_written_as_integer(self):
         config = {section: values.copy() for section, values in DEFAULT_CONFIG.items()}

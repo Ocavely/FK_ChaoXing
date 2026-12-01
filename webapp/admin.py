@@ -70,12 +70,12 @@ def index():
         ("created_at", "expires_at"),
     )
     profiles = _beijing_rows(
-        query_all("SELECT p.*, u.username, (SELECT COUNT(*) FROM tasks t WHERE t.profile_id=p.id) task_count, (SELECT COUNT(*) FROM tasks t WHERE t.profile_id=p.id AND t.status IN ('queued','running','stopping')) active_count, (SELECT COUNT(*) FROM tasks t WHERE t.user_id=p.user_id AND t.status IN ('queued','running','stopping')) user_active_count FROM config_profiles p JOIN users u ON u.id=p.user_id WHERE p.is_active=1 ORDER BY p.id DESC LIMIT 200"),
+        query_all("SELECT p.*, u.username, u.max_active_tasks, (SELECT COUNT(*) FROM tasks t WHERE t.profile_id=p.id) task_count, (SELECT COUNT(*) FROM tasks t WHERE t.profile_id=p.id AND t.status IN ('queued','running','stopping')) active_count, (SELECT COUNT(*) FROM tasks t WHERE t.user_id=p.user_id AND t.status IN ('queued','running','stopping')) user_active_count FROM config_profiles p JOIN users u ON u.id=p.user_id WHERE p.is_active=1 ORDER BY p.id DESC LIMIT 200"),
         ("created_at", "updated_at"),
     )
     return render_template("admin.html", stats=stats, users=users, tasks=tasks, audit_logs=logs,
                            invites=invites, profiles=profiles, task_status=task_status, user_q=user_q,
-                           tab=request.args.get("tab", "users"))
+                           tab=tab if (tab := request.args.get("tab")) in {"users", "profiles", "invites", "tasks", "audit"} else "users")
 
 
 @admin_bp.post("/users/<int:user_id>/quotas")

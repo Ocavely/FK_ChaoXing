@@ -13,9 +13,6 @@
     <a href="LICENSE" target="_blank" style="margin-right: 20px; font-style: normal; text-decoration: none;">
         <img src="https://img.shields.io/github/license/jiazhengfu912-lang/chaoxing" alt="License" />
     </a>
-    <a href="https://github.com/jiazhengfu912-lang/chaoxing/actions/workflows/ci.yml" target="_blank" style="font-style: normal; text-decoration: none;">
-        <img src="https://github.com/jiazhengfu912-lang/chaoxing/actions/workflows/ci.yml/badge.svg" alt="CI" />
-    </a>
 </p>
 
 > [!IMPORTANT]
@@ -24,16 +21,6 @@
 ## :books: 项目作用
 
 这是一个使用 Python 编写的超星学习通命令行自动化工具。程序登录后读取课程和章节任务卡，并通过现有处理流程完成视频、音频、直播、文档、阅读和作业等任务点；同时保留题库、通知、未开放章节处理和章节学习次数等上游功能。
-
-## :open_file_folder: 仓库结构
-
-- `api/`、`main.py`：共享登录、任务解析和执行逻辑。
-- `webapp/`、`app.py`、`serve.py`：多用户 WebUI、管理员后台和定时任务。
-- `solo*.py`、`build_windows.ps1`、`ChaoxingSolo.spec`：Windows 单人桌面版。
-- `tests/`：不连接真实学习通账号的回归测试。
-- `deploy/`、`scripts/`：服务器部署与维护脚本。
-
-开发、测试和提交要求见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题处理方式见 [SECURITY.md](SECURITY.md)。
 
 ## :sparkles: 本改进版新增内容
 
@@ -45,7 +32,7 @@
 6. **增加无网络回归测试**：覆盖运行模式、并发数量、速度传递、混合 PPT/视频章节和无 `job` 字段视频等场景。
 
 ## :point_up: 上游更新记录
-20241021更新通知： 感谢[sz134055](https://github.com/sz134055)提交代码[PR #360](https://github.com/Samueli924/chaoxing/pull/360)，**添加了对题库答题的支持**
+20241021更新通知： 感谢[sz134055](https://github.com/sz134055)提交代码[PR #360](https://github.com/Samueli924/chaoxing/pull/360)，**添加了对题库答题的支持**  
 
 ## WebUI 多用户版（直接运行）
 
@@ -63,7 +50,7 @@
 - 每个用户默认保存 1 个配置档案并默认运行 1 个活动任务；管理员可按用户调整两项数量，不设系统上限。
 - 每个任务明确绑定一个配置档案并保留启动快照。
 - 管理员可以查看用户配置数量、配置档案、档案任务数和用户活动任务配额，并在无活动任务时停用档案。
-- 每个配置档案可配置多个每日运行时段（例如 `14:00-15:00`、`17:00-17:30`）；时段固定按北京时间（Asia/Shanghai，UTC+8）计算，不受服务器本地时区影响。时段内每天仅自动启动一次，重启服务不会重复启动已触发的时段。
+- 每个配置档案可设置多个每日运行时段，例如 `14:00-15:00`、`17:00-17:30`，固定按北京时间（UTC+8）。仅保存时段不会创建任务；手动点击启动后，配置会加入循环队列，每个时段最多启动一次，并自动等待下一时段。未配置时段时立即运行。同一配置不并发，活动任务配额不变。
 - 每个任务有独立环境 ID、工作目录、Cookie 文件、缓存目录、临时目录和进程；任务结束自动清理敏感运行文件。
 - 课程发现使用独立请求会话，不写入公共 `cookies.txt`，避免多用户之间串号。
 - 该项目是 Python HTTP 客户端，不运行浏览器，因此不存在 Canvas、WebGL、WebGPU、屏幕或硬件指纹。程序不会伪造这些浏览器指纹；隔离重点是 Cookie、Session、UA、缓存和文件环境。
@@ -109,7 +96,7 @@ tmux attach -t chaoxing-webui      # 进入后台控制台，Ctrl+B 后按 D 退
 
 ## :books: 使用方法
 
-### 源码运行（Python 3.11-3.13）
+### 源码运行（Python 3.13+）
 
 1. clone 项目至本地
 
@@ -123,8 +110,7 @@ cd chaoxing
 ```bash
 pip install -r requirements.txt
 ```
-
-`setup.py` 是 WebUI 部署时生成 `.env` 的交互式配置工具，不应通过 `pip install .` 执行。
+或使用 `pip install .`（通过 pyproject.toml 安装依赖）
 
 3. (可选直接运行)
 
@@ -164,7 +150,7 @@ python main.py -u 手机号 -p 密码 -l 课程ID1,课程ID2,课程ID3...(可选
 
 可选 `--force-video-time`（或 `[common] force_video_time = true`）采用 #650 的完整音视频模式：从 0 秒起始心跳开始重新处理已完成音视频，保留任务点完成确认和有界重试；非音视频、直播和作业不会因此重做。Web 配置页及桌面单人配置页均有对应开关。此模式不包含上游 PR 的章节阅读/计次改动，也不能保证服务器累计的有效时长。
 
-> Tips:
+> Tips:  
 > 如果已安装低版本 Python 推荐使用 `uv` 运行：
 
 ```bash
@@ -208,7 +194,7 @@ uv run --python 3.13 main.py -c config.ini
    ```bash
    # 直接运行（将使用默认配置模板）
    docker run -it chaoxing
-
+   
    # 使用自定义配置文件运行
    docker run -it -v /本地路径/config.ini:/config/config.ini chaoxing
    ```
@@ -275,9 +261,17 @@ python -m unittest discover -s tests -v
 
 当前测试覆盖单/多任务调度、播放速度传递、交互输入校验，以及混合 PPT/视频章节的复核与漏刷回归场景。真实平台登录和学习效果仍需使用者以自己的账号在本机验收。
 
+## :heart: 上游项目与贡献者
 
+本项目保留上游完整 Git 历史。以下统计和贡献者列表来自原项目 [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing)，感谢原作者及所有上游贡献者。
+
+![Alt](https://repobeats.axiom.co/api/embed/d3931e84b4b2f17cbe60cafedb38114bdf9931cb.svg "Repobeats analytics image")  
+
+<a style="margin-top: 15px" href="https://github.com/Samueli924/chaoxing/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Samueli924/chaoxing" />
+</a>
 
 ## :warning: 免责声明
 - 本仓库基于采用 GPL-3.0 的上游源码，并继续按 [GPL-3.0 License](LICENSE) 发布。分发本项目或衍生版本时，请遵守许可证并保留相应的许可证与源码义务。
 - 本代码仅用于学习、研究和技术交流。使用者应遵守所在地区法律法规、平台服务条款和学校相关规定。
-- 他人或组织使用本代码进行的任何**违法行为**与本人无
+- 他人或组织使用本代码进行的任何**违法行为**与本人无关

@@ -1,0 +1,19 @@
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='icons.svg') }}#{{ name }}"></use></svg>
+{%- endmacro %}
+
+{% macro state(value) -%}
+<span class="status {{ value }}"><i aria-hidden="true"></i>{{ {'queued':'等待中','running':'运行中','stopping':'停止中','success':'已完成','failed':'异常','stopped':'已停止'}.get(value, value) }}</span>
+{%- endmacro %}
+
+{% macro brand() -%}
+<span class="brand-mark">{{ icon('book') }}</span><span>学习任务台</span>
+{%- endmacro %}
+
+{% macro metric(label, value, glyph, tone='') -%}
+<div class="metric {{ tone }}"><span class="metric-icon">{{ icon(glyph) }}</span><div><span class="metric-label">{{ label }}</span><strong>{{ value }}</strong></div></div>
+{%- endmacro %}
+
+{% macro section_icon(glyph) -%}
+<span class="section-icon">{{ icon(glyph) }}</span>
+{%- endmacro %}

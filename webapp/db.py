@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
   run_date TEXT NOT NULL,
   window_index INTEGER NOT NULL,
   task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  queue_state TEXT CHECK(queue_state IN ('waiting','paused')),
   created_at TEXT NOT NULL,
   UNIQUE(schedule_id, run_date, window_index)
 );
@@ -124,10 +125,7 @@ def init_db():
     if "max_active_tasks" not in user_columns:
         db.execute("ALTER TABLE users ADD COLUMN max_active_tasks INTEGER NOT NULL DEFAULT 1")
         db.execute("UPDATE users SET max_active_tasks=1")
-    # Existing 1.0 users used the former defaults 10/5. New policy starts at 1/1;
-    # administrators can raise limits later, so normalize only untouched legacy defaults.
-    db.execute("UPDATE users SET max_profiles=MAX(1, (SELECT COUNT(*) FROM config_profiles WHERE config_profiles.user_id=users.id AND config_profiles.is_active=1)) WHERE max_profiles=10")
-    db.execute("UPDATE users SET max_active_tasks=MAX(1, (SELECT COUNT(*) FROM tasks WHERE tasks.user_id=users.id AND tasks.status IN ('queued','running','stopping'))) WHERE max_active_tasks=5")
+    # Existing values may have been set by an administrator. Do not reset them on startup.
     task_columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
     if "fingerprint" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN fingerprint TEXT")
@@ -141,6 +139,21 @@ def init_db():
             db.execute("INSERT INTO config_profiles(user_id,name,encrypted_config,created_at,updated_at) VALUES(?,?,?,?,?)",
                        (user_id, "默认配置", encrypted_config, updated_at, updated_at))
     db.execute("UPDATE tasks SET profile_id=(SELECT id FROM config_profiles WHERE config_profiles.user_id=tasks.user_id AND config_profiles.name='默认配置' AND config_profiles.is_active=1 ORDER BY id LIMIT 1) WHERE profile_id IS NULL")
+    duplicate_active_profile = db.execute(
+        "SELECT profile_id FROM tasks WHERE profile_id IS NOT NULL "
+        "AND status IN ('queued','running','stopping') "
+        "GROUP BY profile_id HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if duplicate_active_profile:
+        current_app.logger.warning(
+            "Profile-level task lock index was not created because active task duplicates already exist"
+        )
+    else:
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_active_profile "
+            "ON tasks(profile_id) WHERE profile_id IS NOT NULL "
+            "AND status IN ('queued','running','stopping')"
+        )
     # Keep one canonical default profile per user; old duplicates are disabled, never deleted.
     duplicate_defaults = db.execute("SELECT user_id, MIN(id) FROM config_profiles WHERE name='默认配置' GROUP BY user_id HAVING COUNT(*) > 1").fetchall()
     for user_id, keep_id in duplicate_defaults:
@@ -148,6 +161,30 @@ def init_db():
     invite_columns = {row[1] for row in db.execute("PRAGMA table_info(invite_codes)")}
     if "code" not in invite_columns:
         db.execute("ALTER TABLE invite_codes ADD COLUMN code TEXT")
+    run_columns = {row[1] for row in db.execute("PRAGMA table_info(schedule_runs)")}
+    if "queue_state" not in run_columns:
+        db.execute("ALTER TABLE schedule_runs ADD COLUMN queue_state TEXT CHECK(queue_state IN ('waiting','paused'))")
+        # Old NULL task IDs may also be abandoned claims or deleted tasks. Never run them on upgrade.
+        db.execute("""
+            UPDATE schedule_runs SET queue_state='paused' WHERE id IN (
+                SELECT MAX(r.id) FROM schedule_runs r JOIN task_schedules s ON s.id=r.schedule_id
+                WHERE r.task_id IS NULL AND r.run_date >= date('now', '+8 hours')
+                AND s.enabled=1 AND EXISTS (
+                    SELECT 1 FROM audit_logs a
+                    WHERE a.action='waiting_task_requested' AND a.target_type='schedule'
+                    AND a.target_id=CAST(r.schedule_id AS TEXT) AND a.actor_user_id=s.user_id
+                    AND a.created_at>=r.created_at
+                    AND CASE WHEN json_valid(a.detail) THEN
+                        substr(json_extract(a.detail,'$.starts_at'),1,10)=r.run_date
+                        AND json_extract(a.detail,'$.window_index')=r.window_index
+                    ELSE 0 END
+                ) GROUP BY r.schedule_id
+            )
+        """)
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_pending ON schedule_runs(schedule_id) "
+        "WHERE queue_state IS NOT NULL"
+    )
     db.commit()
 
 
@@ -176,6 +213,14 @@ def execute(sql, params=()):
     cursor = db.execute(sql, params)
     db.commit()
     return cursor
+
+
+def active_profile_task(db, profile_id):
+    return db.execute(
+        "SELECT id,status FROM tasks WHERE profile_id=? "
+        "AND status IN ('queued','running','stopping') ORDER BY id LIMIT 1",
+        (profile_id,),
+    ).fetchone()
 
 
 def audit(action, target_type, target_id=None, detail=None, actor_user_id=None, ip_address=None):

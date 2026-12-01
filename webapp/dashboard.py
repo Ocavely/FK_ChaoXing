@@ -11,12 +11,13 @@ from pathlib import Path
 from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
 from api.log_redaction import redact_text
-from api.timeutil import format_beijing
+from api.timeutil import beijing_now, format_beijing
 from .auth import login_required
 from .config_service import (list_profiles, load_profile, parse_form, public_config,
                               save_profile, write_ini)
-from .db import audit, execute, query_all, query_one, transaction, utcnow
-from .scheduler import parse_windows
+from .db import active_profile_task, audit, execute, query_all, query_one, transaction, utcnow
+from .scheduler import (ProfileBusyError, _start_scheduled_task, active_window,
+                        move_pending_request, parse_windows, reserve_window, roll_pending_requests)
 
 
 dashboard_bp = Blueprint("dashboard", __name__)
@@ -52,6 +53,8 @@ def _owned_task(task_id, allow_admin=False):
 @login_required
 def index():
     status = request.args.get("status", "").strip()
+    if status not in FINAL | ACTIVE:
+        status = ""
     try:
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
@@ -59,19 +62,22 @@ def index():
     per_page = 20
     where = "user_id=?"
     params = [g.user["id"]]
-    if status in FINAL | {"queued", "running", "stopping"}:
+    if status:
         where += " AND status=?"
         params.append(status)
     total = query_one(f"SELECT COUNT(*) AS count FROM tasks WHERE {where}", tuple(params))["count"]
     page_params = [*params, per_page, (page - 1) * per_page]
     tasks = query_all(f"SELECT * FROM tasks WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?", tuple(page_params))
     tasks = [_sync_task(task) for task in tasks]
-    stats = {
-        "total": query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=?", (g.user["id"],))["count"],
-        "running": query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=? AND status IN ('queued','running','stopping')", (g.user["id"],))["count"],
-        "success": query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=? AND status='success'", (g.user["id"],))["count"],
-        "failed": query_one("SELECT COUNT(*) AS count FROM tasks WHERE user_id=? AND status='failed'", (g.user["id"],))["count"],
-    }
+    stats = query_one(
+        "SELECT COUNT(*) AS total,"
+        "COUNT(CASE WHEN status IN ('queued','running','stopping') THEN 1 END) AS active,"
+        "COUNT(CASE WHEN status='success' THEN 1 END) AS success,"
+        "COUNT(CASE WHEN status='failed' THEN 1 END) AS failed,"
+        "COUNT(CASE WHEN status='stopped' THEN 1 END) AS stopped "
+        "FROM tasks WHERE user_id=?",
+        (g.user["id"],),
+    )
     return render_template("dashboard.html", tasks=tasks, stats=stats, status=status, page=page,
                            has_next=page * per_page < total, profiles=list_profiles(g.user["id"]))
 
@@ -95,15 +101,29 @@ def settings():
         try:
             if action == "schedule":
                 windows = parse_windows(request.form.get("schedule_windows", ""))
-                execute(
-                    "INSERT INTO task_schedules(user_id,profile_id,windows,enabled,updated_at) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(user_id,profile_id) DO UPDATE SET windows=excluded.windows,"
-                    "enabled=excluded.enabled,updated_at=excluded.updated_at",
-                    (g.user["id"], profile_id, json.dumps(windows), int(bool(windows)), utcnow()),
-                )
+                with transaction() as db:
+                    previous = db.execute(
+                        "SELECT id,windows,enabled FROM task_schedules WHERE user_id=? AND profile_id=?",
+                        (g.user["id"], profile_id),
+                    ).fetchone()
+                    db.execute(
+                        "INSERT INTO task_schedules(user_id,profile_id,windows,enabled,updated_at) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(user_id,profile_id) DO UPDATE SET windows=excluded.windows,"
+                        "enabled=excluded.enabled,updated_at=excluded.updated_at",
+                        (g.user["id"], profile_id, json.dumps(windows), int(bool(windows)), utcnow()),
+                    )
+                    pending = previous and db.execute(
+                        "SELECT id,schedule_id FROM schedule_runs WHERE schedule_id=? AND queue_state IS NOT NULL",
+                        (previous["id"],),
+                    ).fetchone()
+                    if pending and (json.loads(previous["windows"]) != windows or previous["enabled"] != bool(windows)):
+                        if windows:
+                            move_pending_request(db, pending, windows, beijing_now())
+                        else:
+                            db.execute("UPDATE schedule_runs SET queue_state='paused' WHERE id=?", (pending["id"],))
                 audit("schedule_updated", "profile", profile_id, {"windows": windows},
                       g.user["id"], request.remote_addr)
-                flash("定时运行时段已保存", "success")
+                flash("定时运行时段已保存；等待请求已暂停" if pending and not windows else "定时运行时段已保存", "success")
                 return redirect(url_for("dashboard.settings", profile=profile_id))
             if action == "create":
                 max_profiles = query_one("SELECT max_profiles FROM users WHERE id=?", (g.user["id"],))["max_profiles"]
@@ -210,6 +230,7 @@ def start_task():
     except ValueError as exc:
         flash(f"请先完善配置：{exc}", "error")
         return redirect(url_for("dashboard.settings"))
+
     user_dir = Path(current_app.config["USER_DATA_DIR"]) / str(g.user["id"])
     user_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     log_dir = user_dir / "logs"
@@ -218,17 +239,79 @@ def start_task():
                 "video_mode": config["common"]["video_mode"], "courses": config["common"]["course_list"],
                 "provider": config["tiku"].get("provider", "")}
     environment_id = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+    reservation = None
     with transaction() as db:
-        active = db.execute("SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN ('queued','running','stopping')", (g.user["id"],)).fetchone()[0]
-        max_active = db.execute("SELECT max_active_tasks FROM users WHERE id=?", (g.user["id"],)).fetchone()[0]
-        if active >= max_active:
-            flash(f"每个用户最多同时运行 {max_active} 个活动任务", "error")
+        if not db.execute(
+            "SELECT 1 FROM config_profiles WHERE id=? AND user_id=? AND is_active=1",
+            (profile["id"], g.user["id"]),
+        ).fetchone():
+            flash("配置不存在或已停用", "error")
             return redirect(url_for("dashboard.index"))
-        cursor = db.execute("INSERT INTO tasks(user_id,status,config_snapshot,fingerprint,profile_id,log_path,created_at) VALUES(?,?,?,?,?,?,?)",
-                            (g.user["id"], "queued", json.dumps({**snapshot, "profile_id": profile["id"], "profile_name": profile["name"]}, ensure_ascii=False), environment_id, profile["id"], "", utcnow()))
-        task_id = cursor.lastrowid
-        log_path = log_dir / f"task-{task_id}.log"
-        db.execute("UPDATE tasks SET log_path=? WHERE id=?", (str(log_path), task_id))
+        schedule = db.execute(
+            "SELECT id,windows FROM task_schedules WHERE user_id=? AND profile_id=? AND enabled=1",
+            (g.user["id"], profile["id"]),
+        ).fetchone()
+        windows = json.loads(schedule["windows"]) if schedule else []
+        now = beijing_now()
+        if windows:
+            roll_pending_requests(db, now, schedule["id"])
+            if db.execute(
+                "SELECT 1 FROM schedule_runs WHERE schedule_id=? AND queue_state IS NOT NULL",
+                (schedule["id"],),
+            ).fetchone():
+                flash("该配置已在任务队列中，可在队列管理后续启动", "success")
+                return redirect(url_for("task_queue.index"))
+            reservation = reserve_window(db, schedule["id"], windows, now)
+        else:
+            task_id, log_path = _create_task(db, profile, snapshot, environment_id, log_dir)
+            if task_id is None:
+                return redirect(url_for("dashboard.index"))
+    if reservation:
+        entry_id, window_index, next_start = reservation
+        audit(
+            "waiting_task_requested", "schedule", schedule["id"],
+            {"starts_at": next_start.isoformat(), "window_index": window_index},
+            g.user["id"], request.remote_addr,
+        )
+        if next_start <= now and window_index == active_window(windows, now):
+            try:
+                task_id = _start_scheduled_task(g.user["id"], profile["id"], entry_id)
+            except ProfileBusyError:
+                task_id = None
+            except Exception:
+                current_app.logger.exception("Could not start recurring task for entry %s", entry_id)
+                flash("本次启动失败，队列已保留，请查看任务队列", "error")
+                return redirect(url_for("task_queue.index"))
+            if task_id is not None:
+                flash(f"任务 #{task_id} 已启动，队列将继续等待下一时段", "success")
+                return redirect(url_for("dashboard.task_detail", task_id=task_id))
+        flash(f"已加入任务队列，预计 {next_start:%m-%d %H:%M}（北京时间）起可运行", "success")
+        return redirect(url_for("task_queue.index"))
+    return _launch_task(task_id, log_path, user_dir, config, environment_id, snapshot)
+
+
+def _create_task(db, profile, snapshot, environment_id, log_dir):
+    busy = active_profile_task(db, profile["id"])
+    if busy:
+        flash(
+            f"配置“{profile['name']}”已有活动任务 #{busy['id']}，请等待任务结束后再启动",
+            "error",
+        )
+        return None, None
+    active = db.execute("SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN ('queued','running','stopping')", (g.user["id"],)).fetchone()[0]
+    max_active = db.execute("SELECT max_active_tasks FROM users WHERE id=?", (g.user["id"],)).fetchone()[0]
+    if active >= max_active:
+        flash(f"每个用户最多同时运行 {max_active} 个活动任务", "error")
+        return None, None
+    cursor = db.execute("INSERT INTO tasks(user_id,status,config_snapshot,fingerprint,profile_id,log_path,created_at) VALUES(?,?,?,?,?,?,?)",
+                        (g.user["id"], "queued", json.dumps({**snapshot, "profile_id": profile["id"], "profile_name": profile["name"]}, ensure_ascii=False), environment_id, profile["id"], "", utcnow()))
+    task_id = cursor.lastrowid
+    log_path = log_dir / f"task-{task_id}.log"
+    db.execute("UPDATE tasks SET log_path=? WHERE id=?", (str(log_path), task_id))
+    return task_id, log_path
+
+
+def _launch_task(task_id, log_path, user_dir, config, environment_id, snapshot):
     work_dir = user_dir / f"run-{task_id}"
     try:
         work_dir.mkdir(mode=0o700)

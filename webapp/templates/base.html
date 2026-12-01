@@ -1,27 +1,59 @@
 <!doctype html>
+{% from '_ui.html' import icon, brand %}
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block title %}学习任务台{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body class="{% if not g.user %}auth-page{% endif %}">
+<body class="{% if not g.user %}auth-page{% elif request.blueprint == 'task_queue' %}queue-page{% elif request.blueprint == 'admin' %}admin-page{% elif request.endpoint == 'dashboard.settings' %}settings-page{% endif %}">
 {% if g.user %}
+<a class="skip-link" href="#main-content">跳到主要内容</a>
+{% set endpoints = request.endpoint or '' %}
+{% set current = 'admin' if request.blueprint == 'admin' else 'queue' if request.blueprint == 'task_queue' else 'settings' if endpoints == 'dashboard.settings' else 'security' if endpoints == 'auth.change_password' else 'overview' %}
+{% set pages = [('overview', '任务总览', 'dashboard.index'), ('queue', '任务队列', 'task_queue.index'), ('settings', '任务配置', 'dashboard.settings')] %}
+{% if g.user.role == 'admin' %}{% set pages = pages + [('admin', '管理后台', 'admin.index')] %}{% endif %}
 <div class="app-shell">
   <aside class="sidebar">
-    <a class="brand" href="{{ url_for('dashboard.index') }}"><span class="brand-mark">CX</span><span>学习任务台<small>CONTROL DESK</small></span></a>
-    <nav>
-      <a class="nav-link {% if request.endpoint == 'dashboard.index' %}active{% endif %}" href="{{ url_for('dashboard.index') }}">总览</a>
-      <a class="nav-link {% if request.endpoint == 'dashboard.settings' %}active{% endif %}" href="{{ url_for('dashboard.settings') }}">任务配置</a>
-      {% if g.user.role == 'admin' %}<a class="nav-link {% if request.blueprint == 'admin' %}active{% endif %}" href="{{ url_for('admin.index') }}">管理后台</a>{% endif %}
+    <a class="brand" href="{{ url_for('dashboard.index') }}">{{ brand() }}</a>
+    <nav aria-label="主导航">
+      {% for key, label, endpoint in pages %}
+      <a class="nav-link{% if current == key %} active{% endif %}"{% if current == key %} aria-current="page"{% endif %} href="{{ url_for(endpoint) }}">{{ icon('shield' if key == 'admin' else key) }}{{ label }}</a>
+      {% endfor %}
     </nav>
-    <div class="account"><span class="avatar">{{ g.user.username[0]|upper }}</span><div><strong>{{ g.user.username }}</strong><small>{{ '管理员' if g.user.role == 'admin' else '普通用户' }}</small></div></div>
-    <form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn ghost full" type="submit">退出登录</button></form>
+    <div class="sidebar-foot">
+      <div class="account"><span class="avatar" aria-hidden="true">{{ g.user.username[0]|upper }}</span><div><strong>{{ g.user.username }}</strong><small>{{ '管理员' if g.user.role == 'admin' else '普通用户' }}</small></div></div>
+      <div class="account-actions">
+        <a class="btn ghost" href="{{ url_for('auth.change_password') }}" title="修改密码" aria-label="修改密码">{{ icon('lock') }}</a>
+        <form method="post" action="{{ url_for('auth.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn ghost" type="submit" title="退出登录" aria-label="退出登录">{{ icon('logout') }}</button></form>
+      </div>
+    </div>
   </aside>
-  <main class="main"><header class="mobile-head"><span class="brand-mark">CX</span><strong>学习任务台</strong></header>{% include '_flash.html' %}{% block content %}{% endblock %}</main>
+  <div class="workspace">
+    <header class="topbar"><span class="top-context">{{ '站点管理' if current == 'admin' or request.args.get('scope') == 'all' else '我的工作台' }}</span><span class="top-clock">{{ icon('clock') }}北京时间 · UTC+8</span></header>
+    <main class="main" id="main-content" tabindex="-1">{% include '_flash.html' %}{% block content %}{% endblock %}</main>
+  </div>
 </div>
 {% else %}
-{% include '_flash.html' %}{% block auth_content %}{% endblock %}
+<div class="auth-frame">
+  <div class="auth-entry">
+    <a class="brand" href="{{ url_for('auth.login') }}">{{ brand() }}</a>
+    <main class="login-main">{% include '_flash.html' %}{% block auth_content %}{% endblock %}</main>
+  </div>
+</div>
+{% endif %}
+{% if g.user %}
+<dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <form method="dialog" class="dialog-form confirm-form">
+    <span class="confirm-symbol">{{ icon('alert') }}</span>
+    <h2 id="confirm-title">确认操作</h2>
+    <p id="confirm-message"></p>
+    <div class="dialog-actions">
+      <button class="btn ghost" value="cancel" autofocus>返回</button>
+      <button class="btn danger" value="apply">确认</button>
+    </div>
+  </form>
+</dialog>
 {% endif %}
 <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body></html>

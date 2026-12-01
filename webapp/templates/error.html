@@ -1,1 +1,12 @@
-{% extends 'base.html' %}{% block title %}{{ code }}{% endblock %}{% block content %}<div class="error-state"><span>{{ code }}</span><h1>请求未能完成</h1><p>{{ message }}</p><a class="btn primary" href="{{ url_for('dashboard.index') }}">返回总览</a></div>{% endblock %}{% block auth_content %}<div class="error-state"><span>{{ code }}</span><h1>请求未能完成</h1><p>{{ message }}</p><a class="btn primary" href="{{ url_for('auth.login') }}">返回登录</a></div>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}{{ code }} · 学习任务台{% endblock %}
+{% macro error_state(endpoint, link) %}
+<section class="error-state">
+  <span class="error-code">HTTP {{ code }}</span>
+  <h1>请求未能完成</h1>
+  <p class="muted">{{ message }}</p>
+  <a class="btn primary" href="{{ url_for(endpoint) }}">{{ link }}</a>
+</section>
+{% endmacro %}
+{% block content %}{{ error_state('dashboard.index', '返回总览') }}{% endblock %}
+{% block auth_content %}{{ error_state('auth.login', '返回登录') }}{% endblock %}
