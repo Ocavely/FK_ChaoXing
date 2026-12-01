@@ -1,88 +1,196 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="230" viewBox="0 0 840 230" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="324" viewBox="0 0 900 324" role="img" aria-labelledby="title desc">
   <title id="title">Study Workspace</title>
-  <desc id="description">An open notebook with a bookmark, a task timeline, and a small desktop window.</desc>
+  <desc id="desc">A notebook sends signals into a web timeline and a desktop terminal.</desc>
   <style>
+    .label { font: 700 13px ui-monospace, Consolas, "Liberation Mono", monospace; fill: #a8c6bd; }
+    .caption { font: 700 16px ui-monospace, Consolas, "Liberation Mono", monospace; fill: #ebfff5; }
+    .track { fill: none; stroke: #33534c; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .ink { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .fx { opacity: 0; }
     @media (prefers-reduced-motion: no-preference) {
-      .book { animation: material-in 580ms cubic-bezier(.23,1,.32,1) both; }
-      .bookmark { animation: bookmark-in 650ms 100ms cubic-bezier(.23,1,.32,1) both; }
-      .workspace { animation: material-in 640ms 170ms cubic-bezier(.23,1,.32,1) both; }
-      .desktop { animation: material-in 580ms 440ms cubic-bezier(.23,1,.32,1) both; }
-      .connector { stroke-dasharray: 1 1; animation: draw-in 470ms 180ms cubic-bezier(.23,1,.32,1) both; }
-      .progress path { transform-box: fill-box; transform-origin: left; animation: progress-in 590ms 370ms cubic-bezier(.23,1,.32,1) both; }
-      .progress path:nth-child(2) { animation-delay: 460ms; }
-      .progress path:nth-child(3) { animation-delay: 550ms; }
-      .console-line { stroke-dasharray: 1 1; animation: draw-in 420ms 670ms cubic-bezier(.23,1,.32,1) both; }
-      .console-line + .console-line { animation-delay: 790ms; }
-      .sweep { animation: sheen-pass 730ms 470ms cubic-bezier(.23,1,.32,1) both; }
-      .stamp { transform-box: fill-box; transform-origin: center; animation: stamp-in 540ms 760ms cubic-bezier(.23,1,.32,1) both; }
-      @keyframes material-in {
-        from { transform: translateY(8px); opacity: .5; }
-        to { transform: translateY(0); opacity: 1; }
+      svg { --out: cubic-bezier(.23,1,.32,1); --in-out: cubic-bezier(.77,0,.175,1); }
+      .trace { stroke-dasharray: 1 1; animation: draw .95s var(--delay,0s) var(--out) both; }
+      .enter { transform-box: fill-box; transform-origin: center; animation: arrive .72s var(--delay,0s) var(--out) both; }
+      .turn { transform-origin: 223px 177px; animation: page-turn .88s .47s var(--in-out) both; }
+      .slot { transform-box: fill-box; transform-origin: left center; animation: load .65s var(--delay) var(--out) both; }
+      .wire-light { stroke-dasharray: .22 .78; animation: signal 1.15s var(--delay) linear both; }
+      .sheet { animation: scan 1.45s 1.46s var(--in-out) both; }
+      .sweep { animation: scan 1.38s 2.75s var(--in-out) both; }
+      .line { animation: log-in .32s var(--delay) var(--out) both; }
+      .cursor { animation: blink .75s 3.18s steps(1,end) 2; }
+      .check { stroke-dasharray: 1 1; animation: draw .35s 3.12s var(--out) both; }
+      .echo { transform-box: fill-box; transform-origin: center; animation: ping .76s var(--delay) var(--out) both; }
+      .spark { transform-box: fill-box; transform-origin: center; animation: burst .98s var(--delay) var(--out) both; }
+      .footer-fill { transform-box: fill-box; transform-origin: left center; animation: load 3.25s .35s linear both; }
+      @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+      @keyframes arrive {
+        from { transform: translateY(12px) scale(.96); opacity: .22; }
+        to { transform: translateY(0) scale(1); opacity: 1; }
       }
-      @keyframes bookmark-in {
-        from { transform: translateY(-10px); opacity: .55; }
-        to { transform: translateY(0); opacity: 1; }
+      @keyframes page-turn {
+        0% { transform: scaleX(.22) skewY(-13deg); opacity: .45; }
+        100% { transform: scaleX(1) skewY(0); opacity: 1; }
       }
-      @keyframes progress-in {
-        from { transform: scaleX(.18); opacity: .35; }
+      @keyframes load {
+        from { transform: scaleX(.04); opacity: .25; }
         to { transform: scaleX(1); opacity: 1; }
       }
-      @keyframes draw-in {
-        from { stroke-dashoffset: 1; }
-        to { stroke-dashoffset: 0; }
+      @keyframes signal {
+        0% { opacity: 0; stroke-dashoffset: .22; }
+        18%, 78% { opacity: 1; }
+        100% { opacity: 0; stroke-dashoffset: -.99; }
       }
-      @keyframes sheen-pass {
-        0% { transform: translateX(-72px); opacity: 0; }
-        25% { opacity: .58; }
-        100% { transform: translateX(244px); opacity: 0; }
+      @keyframes scan {
+        0% { transform: translateX(-74px); opacity: 0; }
+        24%, 72% { opacity: .8; }
+        100% { transform: translateX(360px); opacity: 0; }
       }
-      @keyframes stamp-in {
-        from { transform: translateY(-5px) scale(.75); opacity: .35; }
-        to { transform: translateY(0) scale(1); opacity: 1; }
+      @keyframes log-in {
+        from { opacity: 0; transform: translateX(-5px); }
+        to { opacity: 1; transform: translateX(0); }
+      }
+      @keyframes blink { 0%, 100% { opacity: 1; } 52% { opacity: .12; } }
+      @keyframes ping {
+        from { opacity: .78; transform: scale(.65); }
+        to { opacity: 0; transform: scale(2.4); }
+      }
+      @keyframes burst {
+        0% { opacity: 0; transform: translateY(5px) scale(.75); }
+        33% { opacity: 1; }
+        100% { opacity: 0; transform: translateY(-14px) scale(1.15); }
       }
     }
   </style>
   <defs>
-    <clipPath id="workspace-clip"><rect x="372" y="57" width="232" height="117" rx="7"/></clipPath>
-    <linearGradient id="sheen"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#1d332e"/>
+      <stop offset=".46" stop-color="#111c1b"/>
+      <stop offset="1" stop-color="#251e21"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#f6fff4"/>
+      <stop offset="1" stop-color="#b1dfc9"/>
+    </linearGradient>
+    <linearGradient id="beam">
+      <stop stop-color="#76ffe0" stop-opacity="0"/>
+      <stop offset=".57" stop-color="#abffe8" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#76ffe0" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spectrum" x1="105" y1="288" x2="795" y2="288" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#76f3bd"/>
+      <stop offset=".44" stop-color="#88e5ff"/>
+      <stop offset=".73" stop-color="#fedd89"/>
+      <stop offset="1" stop-color="#ff9fa1"/>
+    </linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <path d="M22 0H0v22" fill="none" stroke="#8dd4b4" stroke-opacity=".13"/>
+    </pattern>
+    <pattern id="stripes" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="m-2 2 4-4m-4 11L9-2m-4 11 4-4" stroke="#e6ffed" stroke-opacity=".16"/>
+    </pattern>
+    <clipPath id="frame"><rect x="1" y="1" width="898" height="322" rx="8"/></clipPath>
+    <clipPath id="web-pane"><rect x="414" y="86" width="292" height="142" rx="7"/></clipPath>
+    <clipPath id="desktop-pane"><rect x="669" y="157" width="160" height="95" rx="6"/></clipPath>
+    <path id="input-wire" d="M318 163h52l17-17h27"/>
+    <path id="output-wire" d="M706 122h38l14 14h64"/>
   </defs>
-  <rect x="1" y="1" width="838" height="228" rx="12" fill="#eef6f1" stroke="#d5e5dc"/>
-  <path d="M35 37H805M35 194H805" stroke="#d2e3d9" stroke-dasharray="2 6"/>
-  <path d="M32 115H63m714 0h31" stroke="#a6c9b8" stroke-width="2" stroke-linecap="round"/>
-  <g class="book">
-  <path d="M82 72c48-14 84-11 113 5 29-16 65-19 113-5v98c-45-12-82-8-113 10-31-18-68-22-113-10z" fill="#bedfce"/>
-  <path d="M88 65c43-14 77-9 107 7 30-16 64-21 107-7v94c-42-12-76-9-107 13-31-22-65-25-107-13z" fill="#fffdfa" stroke="#51836e" stroke-width="2" stroke-linejoin="round"/>
-  <path d="M195 73v98M110 91c24-4 43-2 62 5m-62 14c24-4 43-2 62 5m-62 14c24-4 43-2 62 5m46-38c18-7 38-9 62-5m-62 24c18-7 38-9 62-5m-62 24c18-7 38-9 62-5" fill="none" stroke="#83aa98" stroke-width="2" stroke-linecap="round"/>
-  <path class="bookmark" d="M249 59c8-1 16-1 24 0v57l-12-7-12 7z" fill="#efb68e" stroke="#a66541" stroke-width="2" stroke-linejoin="round"/>
+
+  <g clip-path="url(#frame)">
+    <rect width="900" height="324" fill="url(#background)"/>
+    <path d="M0 0h565L310 324H0z" fill="#9aebc3" opacity=".045"/>
+    <path d="M653 0h247v324H534z" fill="#ffa397" opacity=".055"/>
+    <path d="M42 60h816v209H42z" fill="url(#grid)"/>
+    <path d="M28 58h844M28 270h844" stroke="#4a6860" opacity=".7"/>
+    <path d="M28 20h56m732 0h56M28 304h56m732 0h56" stroke="#5e8175" stroke-width="2"/>
+    <path class="track" d="M54 108h38l20-20h136l26-20h112m-60 174h52l17 17h180l22-17h59M46 219h45l18 18h77m583-166h52l25 25h18"/>
+    <path class="trace ink" style="--delay:.05s" pathLength="1" d="M54 108h38l20-20h136l26-20h112" stroke="#7ee1b1" opacity=".57"/>
+    <path class="trace ink" style="--delay:.55s" pathLength="1" d="M326 242h52l17 17h180l22-17h59" stroke="#86ddfb" opacity=".44"/>
+    <path class="trace ink" style="--delay:.3s" pathLength="1" d="M769 71h52l25 25h18" stroke="#fbc883" opacity=".66"/>
+    <path d="M51 105h6v6h-6zm-8 111h6v6h-6zm818-123h6v6h-6z" fill="#83c8ae"/>
+    <path d="M805 225h58v31h-58z" fill="url(#stripes)"/>
+
+    <g class="enter">
+      <path d="m42 34 8-5 8 5v9l-8 5-8-5zm0 0 8 5 8-5m-8 5v9" class="ink" stroke="#8bf3c5" stroke-width="1.6"/>
+      <text class="caption" x="70" y="44">STUDY WORKSPACE</text>
+      <path d="M734 39h8m5 0h8m5 0h8" stroke="#87dcb5" stroke-width="2" stroke-linecap="round"/>
+      <text class="label" x="784" y="44">WEB / PC</text>
+    </g>
+
+    <g class="enter" style="--delay:.14s">
+      <path d="M104 129q57-26 119-1 58-25 119-1v86q-66-19-119 12-57-26-119-9z" fill="#000" opacity=".26" transform="translate(0 12)"/>
+      <path d="M102 126q58-25 121-1 61-24 121-3v83q-65-17-121 14-55-27-121-10z" fill="#397b67" stroke="#80ebba" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M108 118q55-23 115 1v92q-54-25-115-10z" fill="url(#paper)" stroke="#d7ffe9" stroke-width="1.5"/>
+      <path d="M223 119q56-28 114-11v90q-62-16-114 13z" fill="#568e7b" stroke="#a3e0c4" stroke-width="1.5"/>
+      <g class="turn">
+        <path d="M223 119q56-28 114-14v92q-60-15-114 14z" fill="url(#paper)" stroke="#d7ffe9" stroke-width="1.5"/>
+        <path d="M240 135q27-11 48-12m-48 27q35-13 79-12m-79 27q35-12 79-12m-79 27q29-10 64-12" class="ink" stroke="#55836f" stroke-width="2"/>
+        <path d="m299 102 19-1v37l-9-5-10 7z" fill="#ffbf7e" stroke="#996133" stroke-width="1.4" stroke-linejoin="round"/>
+      </g>
+      <path d="M223 120v90" stroke="#709887" stroke-width="1.6"/>
+      <path d="M125 151q39-10 81 3m-81 13q35-9 81 3m-81 13q34-9 64 0" class="ink" stroke="#55836f" stroke-width="2"/>
+      <path d="m127 132 8-7 11 1-8 7zm0 0 1 7 11 1 7-7v-7" class="ink" stroke="#23694e" stroke-width="1.4"/>
+      <text class="caption" x="104" y="247">01 / COURSES</text>
+    </g>
+
+    <use href="#input-wire" class="track"/>
+    <use href="#output-wire" class="track"/>
+    <path class="trace ink" style="--delay:.84s" pathLength="1" d="M318 163h52l17-17h27" stroke="#86edbb"/>
+    <path class="trace ink" style="--delay:1.46s" pathLength="1" d="M706 122h38l14 14h64" stroke="#85cfed"/>
+    <path class="wire-light fx ink" style="--delay:1.2s" pathLength="1" d="M318 163h52l17-17h27" stroke="#ccffe6" stroke-width="3.5"/>
+    <path class="wire-light fx ink" style="--delay:2.25s" pathLength="1" d="M706 122h38l14 14h64" stroke="#b5eeff" stroke-width="3.5"/>
+    <path d="M364 159h8v8h-8zm454-27h8v8h-8z" fill="#101b1b" stroke="#92d4bd" stroke-width="1.5"/>
+
+    <g class="enter" style="--delay:.78s">
+      <rect x="419" y="94" width="294" height="144" rx="7" fill="#040b0a" opacity=".68"/>
+      <rect x="414" y="86" width="292" height="142" rx="7" fill="#192c2a" stroke="#81b8a7" stroke-width="1.5"/>
+      <path d="M415 109h290" stroke="#527a70"/>
+      <circle cx="429" cy="98" r="2.5" fill="#ffa7a4"/>
+      <circle cx="439" cy="98" r="2.5" fill="#ffce81"/>
+      <circle cx="449" cy="98" r="2.5" fill="#8cecb8"/>
+      <text class="label" x="478" y="103">02 / WEB WORKSPACE</text>
+      <path d="M433 132h48m-48 20h29m-29 20h39m-39 20h20" class="ink" stroke="#7e9d92" stroke-width="2"/>
+      <path d="M492 121v87" stroke="#42635a"/>
+      <path d="M510 133h134m-134 20h134m-134 20h134m-134 20h134" class="ink" stroke="#36534e" stroke-width="6"/>
+      <path d="M537 125v76m34-76v76m34-76v76m34-76v76" stroke="#45635d" stroke-dasharray="2 4"/>
+      <path class="slot ink" style="--delay:1.16s" d="M515 133h38m13 0h21" stroke="#87ebbd" stroke-width="6"/>
+      <path class="slot ink" style="--delay:1.36s" d="M533 153h70" stroke="#88dcff" stroke-width="6"/>
+      <path class="slot ink" style="--delay:1.56s" d="M557 173h43m12 0h20" stroke="#ffd588" stroke-width="6"/>
+      <path class="slot ink" style="--delay:1.76s" d="M519 193h28m15 0h34" stroke="#fba5a7" stroke-width="6"/>
+      <g clip-path="url(#web-pane)">
+        <path class="sheet fx" d="M409 86h54l-91 142h-54z" fill="url(#beam)"/>
+      </g>
+      <g class="enter" style="--delay:2.88s">
+        <rect x="661" y="121" width="26" height="23" rx="4" fill="#335f50" stroke="#83c9ab"/>
+        <path class="check ink" pathLength="1" d="m667 132 4 4 9-9" stroke="#bbffdc" stroke-width="2.4"/>
+        <circle class="echo fx" style="--delay:3.17s" cx="674" cy="132" r="9" fill="none" stroke="#a9fbd3" stroke-width="1.5"/>
+      </g>
+    </g>
+
+    <g class="enter" style="--delay:1.6s">
+      <rect x="674" y="165" width="160" height="95" rx="6" fill="#080c0b" opacity=".75"/>
+      <rect x="669" y="157" width="160" height="95" rx="6" fill="#181f21" stroke="#dcc18f" stroke-width="1.5"/>
+      <path d="M670 181h158" stroke="#72644f"/>
+      <text class="label" x="680" y="174" style="fill:#f5dca8">03 / WINDOWS</text>
+      <path d="M808 165h8v7h-8z" stroke="#e7cd9d" fill="none"/>
+      <g class="ink" stroke-width="2">
+        <path class="line" style="--delay:2.02s" d="m680 191 4 4-4 4m10-4h34m7 0h29" stroke="#b3e9cf"/>
+        <path class="line" style="--delay:2.27s" d="M690 209h17m8 0h57" stroke="#91b4ac"/>
+        <path class="line" style="--delay:2.52s" d="M690 222h35m8 0h22" stroke="#e8ca97"/>
+        <path class="line" style="--delay:2.77s" d="m680 231 4 4-4 4m10-4h12" stroke="#b3e9cf"/>
+      </g>
+      <rect class="cursor" x="709" y="231" width="6" height="8" fill="#8cf5c6"/>
+      <g clip-path="url(#desktop-pane)">
+        <path class="sweep fx" d="M665 157h36l-61 95h-36z" fill="url(#beam)"/>
+      </g>
+    </g>
+
+    <path class="spark fx ink" style="--delay:1.05s" d="M95 112v12m-6-6h12m259-10v8m-4-4h8" stroke="#b8ffe0" stroke-width="1.8"/>
+    <path class="spark fx ink" style="--delay:2.1s" d="M723 82v16m-8-8h16m-325 136v8m-4-4h8" stroke="#b1e9ff" stroke-width="1.8"/>
+    <path class="spark fx ink" style="--delay:3.16s" d="M838 142v14m-7-7h14m-53 120v8m-4-4h8" stroke="#ffe2a7" stroke-width="1.8"/>
+    <path class="echo fx" style="--delay:2.73s" d="m822 128 8 8-8 8-8-8z" fill="none" stroke="#b5eeff" stroke-width="1.5"/>
+    <path d="M105 288h690" stroke="#3d5149" stroke-width="2" stroke-linecap="round"/>
+    <rect class="footer-fill" x="105" y="287" width="690" height="2" rx="1" fill="url(#spectrum)"/>
+    <path d="M808 279h40v18h-40z" fill="url(#stripes)"/>
   </g>
-  <path class="connector" pathLength="1" d="M323 116h31m-6-6 6 6-6 6" fill="none" stroke="#7ca993" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <g class="workspace">
-  <rect x="370" y="55" width="236" height="121" rx="8" fill="#fffdfa" stroke="#a4c6b5" stroke-width="2"/>
-  <path d="M371 64a8 8 0 0 1 8-8h218a8 8 0 0 1 8 8v19H371z" fill="#dcece4"/>
-  <path d="M390 69h13m8 0h13" stroke="#398267" stroke-width="3" stroke-linecap="round"/>
-  <path d="M390 132h196" stroke="#e2ede7" stroke-width="8" stroke-linecap="round"/>
-  <path d="M424 126v12m33-12v12m33-12v12m33-12v12m33-12v12" stroke="#bad4c7"/>
-  <g class="progress" fill="none" stroke-width="8" stroke-linecap="round">
-    <path d="M398 132h32" stroke="#4b987c"/>
-    <path d="M496 132h38" stroke="#cf9162"/>
-    <path d="M553 132h23" stroke="#769bc1"/>
-  </g>
-  <path d="M390 103h44m-44 49h21m12 0h34" stroke="#95b4a6" stroke-width="3" stroke-linecap="round"/>
-  <g clip-path="url(#workspace-clip)">
-    <path class="sweep" d="M370 55h44l-55 121h-44z" fill="url(#sheen)" opacity="0"/>
-  </g>
-  <g class="stamp" fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="557" y="92" width="29" height="20" rx="4" fill="#e1f1e8"/>
-    <path d="m566 102 4 4 7-8" stroke="#38765e" stroke-width="2"/>
-  </g>
-  </g>
-  <g class="desktop">
-  <rect x="632" y="80" width="128" height="96" rx="8" fill="#fff3e8" stroke="#dbb598" stroke-width="2"/>
-  <path d="M633 102h126m-112-11h18" stroke="#d8ab8b" stroke-width="2" stroke-linecap="round"/>
-  <rect x="645" y="112" width="102" height="50" rx="4" fill="#233a39"/>
-  <g fill="none" stroke="#a2d7c1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path class="console-line" pathLength="1" d="m654 125 4 4-4 4m10 0h14"/>
-    <path class="console-line" pathLength="1" d="M654 145h34m7 0h19"/>
-  </g>
-  </g>
+  <rect x="1" y="1" width="898" height="322" rx="8" fill="none" stroke="#57736a"/>
 </svg>

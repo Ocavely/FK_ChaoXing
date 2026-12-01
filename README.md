@@ -1,17 +1,21 @@
-<p align="center">
-  <img src="resource/readme-cover.svg" width="840" alt="学习任务台：薄荷色笔记本、网页任务时间轴与 Windows 桌面窗口">
-</p>
-
 <h1 align="center">学习任务台</h1>
 
-<p align="center">超星学习通任务管理工具 · Web 工作台 / Windows 单人助手</p>
+<p align="center">超星学习通课程和任务管理 · Web 工作台 / Windows 单人助手</p>
 
 <p align="center">
-  <a href="#使用教程">使用教程</a> ·
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="resource/readme-cover-still.png">
+    <img src="resource/readme-cover.svg" width="900" alt="深色电路面板上，课程笔记本点亮时间轴与 Windows 终端">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="#web-工作台">Web 工作台</a> ·
+  <a href="#windows-单人助手">Windows 单人助手</a> ·
   <a href="#开发教程">开发教程</a>
 </p>
 
-两版都能读取课程、查看日志，并可选配题库或 AI 服务。网页版支持多配置与时段队列；Windows 版免安装，使用一份本机配置。
+网页版支持多配置与时段队列；Windows 版免安装，使用本机单份配置。两版均可读取课程、查看运行日志，并可选配题库或 AI 服务。
 
 ## 使用教程
 
