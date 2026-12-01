@@ -19,6 +19,27 @@ from solo_ai import (
 )
 
 
+PAPER = "#f4f8f5"
+WHITE = "#ffffff"
+INK = "#24352f"
+MUTED = "#50635b"
+LINE = "#d7e4dc"
+MINT = "#e0f0e7"
+GREEN = "#17624d"
+PEACH = "#fff3e8"
+PLUM = "#f4edf8"
+SKY = "#eaf2fc"
+CONSOLE = "#202b35"
+FONT = "Microsoft YaHei UI"
+STATUS_COLORS = {
+    "idle": ("#ecefeb", MUTED),
+    "running": (SKY, "#294e84"),
+    "success": (MINT, "#175741"),
+    "failed": ("#fbecef", "#8b3042"),
+    "stopped": ("#f7e4d2", "#78451f"),
+}
+
+
 OPTION_HELP = {
     "username": "学习通登录账号。未启用 Cookie 登录时，与密码一起使用。",
     "password": "账号的登录密码；界面遮罩，但保存后仍以明文写入本机 config.ini。",
@@ -119,38 +140,83 @@ class SoloWindow:
         self.root.title("学习通单人助手")
         self.root.geometry("1080x780")
         self.root.minsize(900, 650)
-        self.root.configure(bg="#f2f4f1")
+        self.root.configure(bg=PAPER)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         style = ttk.Style(self.root)
         style.theme_use("clam")
-        style.configure("TFrame", background="#f2f4f1")
-        style.configure("Panel.TFrame", background="#ffffff")
-        style.configure("TLabel", background="#f2f4f1", foreground="#202a25", font=("Microsoft YaHei UI", 10))
-        style.configure("Panel.TLabel", background="#ffffff", foreground="#202a25", font=("Microsoft YaHei UI", 10))
-        style.configure("Help.TLabel", background="#ffffff", foreground="#526258", font=("Microsoft YaHei UI", 9))
-        style.configure("Warn.TLabel", background="#ffffff", foreground="#9a4b00", font=("Microsoft YaHei UI", 9))
-        style.configure("Title.TLabel", background="#f2f4f1", foreground="#17231d", font=("Microsoft YaHei UI", 20, "bold"))
-        style.configure("Hint.TLabel", background="#f2f4f1", foreground="#64736a", font=("Microsoft YaHei UI", 9))
-        style.configure("Primary.TButton", font=("Microsoft YaHei UI", 10, "bold"), padding=(16, 9))
-        style.map("Primary.TButton", background=[("!disabled", "#167653"), ("active", "#105b3f")], foreground=[("!disabled", "#ffffff")])
-        style.configure("Stop.TButton", font=("Microsoft YaHei UI", 10), padding=(16, 9))
-        style.configure("TEntry", padding=7)
-        style.configure("TNotebook", background="#f2f4f1", borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(16, 10), font=("Microsoft YaHei UI", 10))
-        style.configure("Treeview", rowheight=24, font=("Microsoft YaHei UI", 9))
-        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 9, "bold"))
+        style.configure("TFrame", background=PAPER)
+        style.configure("Panel.TFrame", background=WHITE)
+        style.configure("Launch.TFrame", background=PEACH)
+        style.configure("TLabel", background=PAPER, foreground=INK, font=(FONT, 10))
+        style.configure("Panel.TLabel", background=WHITE)
+        style.configure("Help.TLabel", background=WHITE, foreground=MUTED, font=(FONT, 9))
+        style.configure("Warn.TLabel", background=WHITE, foreground="#8a491c", font=(FONT, 9))
+        style.configure("Title.TLabel", font=(FONT, 20, "bold"))
+        style.configure("Hint.TLabel", foreground=MUTED, font=(FONT, 9))
+        style.configure("Clock.TLabel", background=SKY, foreground="#294e84", font=(FONT, 9), padding=(9, 5))
+        style.configure("Launch.TLabel", background=PEACH, foreground="#734329", font=(FONT, 11, "bold"))
+        for state, (background, foreground) in STATUS_COLORS.items():
+            style.configure(f"{state}.Status.TLabel", background=background, foreground=foreground,
+                            font=(FONT, 9, "bold"), padding=(8, 4))
+        for tone, background, foreground in (
+            ("Mint", MINT, GREEN), ("Sky", SKY, "#294e84"),
+            ("Peach", PEACH, "#734329"), ("Plum", PLUM, "#674375"),
+        ):
+            style.configure(f"{tone}.Section.TLabel", background=background, foreground=foreground,
+                            font=(FONT, 11, "bold"), padding=(11, 6))
+        style.configure("TButton", font=(FONT, 9), padding=(10, 5),
+                        background=WHITE, bordercolor=LINE, lightcolor=WHITE, darkcolor=WHITE, foreground=INK)
+        style.map("TButton", background=[("disabled", "#edf1ee"), ("pressed", MINT), ("active", PAPER)],
+                  foreground=[("disabled", "#6c746f")], bordercolor=[("focus", GREEN)])
+        style.configure("Primary.TButton", font=(FONT, 10, "bold"), padding=(15, 7))
+        style.map("Primary.TButton", background=[("disabled", "#e2eae5"), ("pressed", "#104735"),
+                  ("active", "#205841"), ("!disabled", GREEN)],
+                  foreground=[("disabled", MUTED), ("!disabled", WHITE)],
+                  bordercolor=[("focus", INK), ("!disabled", GREEN)])
+        style.map("Stop.TButton", foreground=[("disabled", "#6c746f"), ("!disabled", "#8b3042")],
+                  background=[("disabled", "#f1eeeb"), ("active", "#fbecef")])
+        style.configure("TEntry", padding=6, fieldbackground=WHITE, foreground=INK, bordercolor=LINE)
+        style.map("TEntry", bordercolor=[("focus", GREEN)])
+        style.configure("TCombobox", padding=5, foreground=INK, bordercolor=LINE)
+        style.map("TCombobox", fieldbackground=[("readonly", WHITE)], bordercolor=[("focus", GREEN)])
+        style.configure("TCheckbutton", background=WHITE, foreground=INK, font=(FONT, 10))
+        style.map("TCheckbutton", background=[("active", PAPER)], indicatorcolor=[("selected", "#aad6bf")])
+        style.configure("TNotebook", background=PAPER, borderwidth=0, bordercolor=LINE,
+                        lightcolor=LINE, darkcolor=LINE, tabmargins=(0, 0, 0, 0))
+        style.configure("TNotebook.Tab", padding=(19, 8), font=(FONT, 10, "bold"),
+                        bordercolor=LINE, darkcolor=LINE, lightcolor=WHITE)
+        style.map("TNotebook.Tab", background=[("selected", MINT), ("active", "#eaf2ed"), ("!selected", PAPER)],
+                  foreground=[("selected", GREEN), ("!selected", MUTED)], bordercolor=[("selected", "#b5d6c5")],
+                  padding=[("selected", (19, 8))], lightcolor=[("selected", MINT), ("!selected", WHITE)])
+        style.configure("TPanedwindow", background=PAPER)
+        style.configure("Sash", sashthickness=8, gripcount=3)
+        style.configure("TScrollbar", background="#dbe9e0", troughcolor=PAPER, arrowcolor=MUTED,
+                        bordercolor=LINE, lightcolor=PAPER, darkcolor=LINE)
+        style.map("TScrollbar", background=[("pressed", "#c0d8ca"), ("active", "#cce0d3")])
+        style.configure("Treeview", rowheight=30, font=(FONT, 9), fieldbackground=WHITE,
+                        background=WHITE, foreground=INK, bordercolor=LINE)
+        style.configure("Treeview.Heading", font=(FONT, 9, "bold"), padding=(7, 5),
+                        background=MINT, foreground=INK, bordercolor=LINE)
+        style.map("Treeview", background=[("selected", "#d1e7db")], foreground=[("selected", INK)])
 
     def _build(self):
-        outer = ttk.Frame(self.root, padding=(26, 22))
+        outer = ttk.Frame(self.root, padding=(24, 18))
         outer.pack(fill="both", expand=True)
         header = ttk.Frame(outer)
-        header.pack(fill="x", pady=(0, 18))
-        ttk.Label(header, text="学习通单人助手", style="Title.TLabel").pack(anchor="w")
+        header.pack(fill="x", pady=(0, 15))
+        mark = tk.Canvas(header, width=42, height=42, bg=MINT, highlightthickness=0, takefocus=False)
+        mark.create_polygon(10, 12, 17, 12, 21, 15, 25, 12, 32, 12, 32, 28,
+                            25, 28, 21, 31, 17, 28, 10, 28, fill=WHITE, outline=GREEN, width=2)
+        mark.create_line(21, 15, 21, 30, fill=GREEN, width=2)
+        mark.create_line(27, 10, 27, 19, fill="#bc7447", width=2)
+        mark.pack(side="left", padx=(0, 11))
+        ttk.Label(header, text="学习通单人助手", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="北京时间 · UTC+8", style="Clock.TLabel").pack(side="right")
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="both", expand=True)
-        run_tab = ttk.Frame(self.tabs, padding=18)
-        config_tab = ttk.Frame(self.tabs, padding=18)
-        ai_tab = ttk.Frame(self.tabs, padding=18)
+        run_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        config_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        ai_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         self.tabs.add(run_tab, text="运行控制")
         self.tabs.add(config_tab, text="单人配置")
         self.tabs.add(ai_tab, text="AI 答题")
@@ -158,21 +224,23 @@ class SoloWindow:
         self._build_run_tab(run_tab)
         self._build_config_tab(config_tab)
         self._build_ai_tab(ai_tab)
+        self.tabs.enable_traversal()
         self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
 
-    def _panel(self, parent, title, subtitle=None):
-        frame = ttk.Frame(parent, style="Panel.TFrame", padding=18)
-        ttk.Label(frame, text=title, style="Panel.TLabel", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w")
+    def _panel(self, parent, title, subtitle=None, tone="Mint"):
+        frame = ttk.Frame(parent, style="Panel.TFrame", padding=(14, 11))
+        ttk.Label(frame, text=title, style=f"{tone}.Section.TLabel").pack(anchor="w", pady=(0, 6))
         if subtitle:
-            ttk.Label(frame, text=subtitle, style="Panel.TLabel", foreground="#64736a").pack(anchor="w", pady=(3, 12))
+            ttk.Label(frame, text=subtitle, style="Help.TLabel").pack(anchor="w", pady=(0, 8))
         return frame
 
     def _build_run_tab(self, parent):
-        controls = ttk.Frame(parent)
-        controls.pack(fill="x")
+        controls = ttk.Frame(parent, style="Launch.TFrame", padding=(13, 9))
+        controls.pack(fill="x", pady=(0, 10))
+        ttk.Label(controls, text="任务控制", style="Launch.TLabel").pack(side="left", padx=(0, 12))
         self.status_var = tk.StringVar(value="未运行")
-        status = ttk.Label(controls, textvariable=self.status_var, style="Hint.TLabel")
-        status.pack(side="left", pady=10)
+        self.status_label = ttk.Label(controls, textvariable=self.status_var, style="idle.Status.TLabel")
+        self.status_label.pack(side="left")
         self.start_button = ttk.Button(controls, text="启动任务", style="Primary.TButton", command=self.start_task)
         self.start_button.pack(side="right", padx=(8, 0))
         self.stop_button = ttk.Button(controls, text="停止", style="Stop.TButton", command=self.stop_task, state="disabled")
@@ -180,12 +248,14 @@ class SoloWindow:
 
         panes = ttk.PanedWindow(parent, orient="vertical")
         panes.pack(fill="both", expand=True)
-        log_panel = self._panel(panes, "任务输出")
+        log_panel = self._panel(panes, "任务输出", tone="Sky")
         panes.add(log_panel, weight=3)
         self.log_text = tk.Text(
-            log_panel, wrap="word", state="disabled", bg="#17231d", fg="#dce9df",
-            insertbackground="#ffffff", relief="flat", padx=12, pady=10,
-            font=("Cascadia Mono", 9), height=15,
+            log_panel, wrap="word", state="disabled", bg=CONSOLE, fg="#e6f2ed",
+            selectbackground="#365f63", selectforeground=WHITE,
+            insertbackground=WHITE, relief="flat", padx=12, pady=10,
+            highlightthickness=1, highlightbackground=CONSOLE, highlightcolor="#86cbb0",
+            font=("Cascadia Mono", 10), height=10,
         )
         scrollbar = ttk.Scrollbar(log_panel, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scrollbar.set)
@@ -200,7 +270,10 @@ class SoloWindow:
         ttk.Button(toolbar, text="再次运行", command=self.rerun_history).pack(side="left", padx=(8, 0))
         ttk.Button(toolbar, text="打开日志目录", command=self.open_log_dir).pack(side="left", padx=(8, 0))
         columns = ("started", "status", "courses", "params", "exit")
-        self.history_tree = ttk.Treeview(history, columns=columns, show="headings", height=6)
+        self.history_tree = ttk.Treeview(history, columns=columns, show="headings", height=5)
+        self.history_tree.tag_configure("alternate", background="#f6faf7")
+        for state, (_, foreground) in STATUS_COLORS.items():
+            self.history_tree.tag_configure(state, foreground=foreground)
         for column, title, width in (
             ("started", "开始时间", 150),
             ("status", "状态", 80),
@@ -208,13 +281,17 @@ class SoloWindow:
             ("params", "参数", 230),
             ("exit", "退出码", 70),
         ):
-            self.history_tree.heading(column, text=title)
+            self.history_tree.heading(column, text=title, anchor="w")
             self.history_tree.column(column, width=width, anchor="w", stretch=True)
         history_scroll = ttk.Scrollbar(history, orient="vertical", command=self.history_tree.yview)
         self.history_tree.configure(yscrollcommand=history_scroll.set)
         self.history_tree.pack(side="left", fill="both", expand=True)
         history_scroll.pack(side="right", fill="y")
         self.history_tree.bind("<Double-1>", lambda _event: self.open_history_log())
+
+    def _set_status(self, text, state):
+        self.status_var.set(text)
+        self.status_label.configure(style=f"{state}.Status.TLabel")
 
     def _build_config_tab(self, parent):
         body = self._scroll_body(parent)
@@ -229,7 +306,7 @@ class SoloWindow:
         self._course_entry(account)
         self._check(account, "使用 Cookie 登录", "use_cookies")
 
-        behavior = self._panel(body, "运行参数")
+        behavior = self._panel(body, "运行参数", tone="Sky")
         behavior.pack(fill="x", pady=(0, 14))
         self._entry(behavior, "章节并发数（1–16）", "jobs")
         self._entry(behavior, "播放速度（1.0–2.0）", "speed")
@@ -249,7 +326,7 @@ class SoloWindow:
         self._check(behavior, "增加章节学习次数", "add_learning_count")
         self._entry(behavior, "目标学习次数", "target_count")
 
-        notification = self._panel(body, "完成通知", "任务完成或异常结束时推送到外部服务；留空关闭。")
+        notification = self._panel(body, "完成通知", "任务完成或异常结束时推送到外部服务；留空关闭。", tone="Peach")
         notification.pack(fill="x", pady=(0, 14))
         self._choice(
             notification,
@@ -264,7 +341,7 @@ class SoloWindow:
     def _scroll_body(self, parent):
         viewport = ttk.Frame(parent)
         viewport.pack(fill="both", expand=True)
-        canvas = tk.Canvas(viewport, background="#f2f4f1", highlightthickness=0)
+        canvas = tk.Canvas(viewport, background=PAPER, highlightthickness=0)
         scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=canvas.yview)
         body = ttk.Frame(canvas)
         body.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -294,7 +371,8 @@ class SoloWindow:
             self.check_ai_button = ttk.Button(actions, text="测试 AI 连接", command=self.check_ai_connection)
             self.check_ai_button.pack(side="right", padx=(0, 8))
             self.ai_status_var = tk.StringVar(value="未测试")
-            ttk.Label(actions, textvariable=self.ai_status_var, style="Hint.TLabel").pack(side="left")
+            self.ai_status_label = ttk.Label(actions, textvariable=self.ai_status_var, style="idle.Status.TLabel")
+            self.ai_status_label.pack(side="left")
         else:
             ttk.Label(actions, text="保存后，下次启动任务时生效", style="Hint.TLabel").pack(side="left")
         ttk.Label(
@@ -305,7 +383,7 @@ class SoloWindow:
     def _build_ai_tab(self, parent):
         body = self._scroll_body(parent)
         self._config_footer(parent, ai=True)
-        service = self._panel(body, "答题服务")
+        service = self._panel(body, "答题服务", tone="Plum")
         service.pack(fill="x", pady=(0, 14))
         self._choice(service, "服务提供方", "provider", PROVIDER_CHOICES, editable=True)
         self.provider_frames = {}
@@ -330,7 +408,7 @@ class SoloWindow:
                 {"TikuYanxi", "TikuLike", "TikuAdapter", "TikuGo"},
             ),
         ):
-            panel = self._panel(self.provider_host, title)
+            panel = self._panel(self.provider_host, title, tone="Sky")
             self.provider_frames[provider] = (panel, supports)
             for label, key in fields:
                 self._entry(
@@ -339,7 +417,7 @@ class SoloWindow:
                     key,
                     show="•" if key in {"key", "siliconflow_key", "tokens"} else None,
                 )
-        options = self._panel(body, "答题与提交")
+        options = self._panel(body, "答题与提交", tone="Peach")
         options.pack(fill="x", pady=(0, 14))
         self._check(options, "启动时检查 AI 连接", "check_llm_connection")
         self._check(options, "允许自动提交答案", "submit")
@@ -369,7 +447,7 @@ class SoloWindow:
                 if enabled else
                 "未启用：仅续播未完成视频；已看完的视频不会重看。"
             ),
-            foreground="#9a4b00" if enabled else "#526258",
+            foreground="#8a491c" if enabled else MUTED,
         )
 
     def _help(self, parent, key):
@@ -523,7 +601,7 @@ class SoloWindow:
         self.fetch_courses_button.configure(state="disabled")
         self.start_button.configure(state="disabled")
         self.check_ai_button.configure(state="disabled")
-        self.status_var.set("正在登录并读取课程…")
+        self._set_status("正在登录并读取课程…", "running")
         command = worker_command("--solo-courses", self.config_path)
         result_path = self.app_dir / f".courses-{uuid.uuid4().hex}.json"
         command.extend(["--courses-output", str(result_path)])
@@ -579,14 +657,14 @@ class SoloWindow:
             returncode != 0 or not isinstance(courses, list)
             or any(not isinstance(course, dict) or not course.get("courseId") for course in courses)
         ):
-            self.status_var.set("读取课程失败")
+            self._set_status("读取课程失败", "failed")
             self._append_log(detail or "读取课程失败，请检查登录配置和网络。")
             messagebox.showerror(
                 "读取课程失败",
                 detail[-1800:] if detail else "登录失败或课程列表无法解析，请查看任务输出。",
             )
             return
-        self.status_var.set(f"已读取 {len(courses)} 门课程")
+        self._set_status(f"已读取 {len(courses)} 门课程", "success")
         if not courses:
             messagebox.showinfo("课程列表为空", "账号登录成功，但没有读取到可用课程。")
             return
@@ -604,6 +682,7 @@ class SoloWindow:
             return
         self.ai_check_pending = True
         self.ai_status_var.set("正在测试…")
+        self.ai_status_label.configure(style="running.Status.TLabel")
         self.check_ai_button.configure(state="disabled")
         self.start_button.configure(state="disabled")
         self.fetch_courses_button.configure(state="disabled")
@@ -649,6 +728,7 @@ class SoloWindow:
     def _show_ai_result(self, success, message):
         self.ai_check_pending = False
         self.ai_status_var.set("连接测试通过" if success else "连接测试失败")
+        self.ai_status_label.configure(style="success.Status.TLabel" if success else "failed.Status.TLabel")
         self.check_ai_button.configure(state="normal")
         if self.process is None:
             self.start_button.configure(state="normal")
@@ -666,9 +746,15 @@ class SoloWindow:
         dialog.transient(self.root)
         dialog.grab_set()
         dialog.minsize(600, 360)
+        dialog.configure(bg=PAPER)
+        ttk.Label(dialog, text="课程列表", style="Mint.Section.TLabel").pack(anchor="w", padx=14, pady=12)
         body = ttk.Frame(dialog, padding=(14, 0, 14, 10))
         body.pack(fill="both", expand=True)
-        listing = tk.Listbox(body, selectmode="extended", font=("Microsoft YaHei UI", 9))
+        listing = tk.Listbox(
+            body, selectmode="extended", font=(FONT, 10), bg=WHITE, fg=INK,
+            selectbackground=MINT, selectforeground=INK, relief="flat",
+            highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+        )
         scrollbar = ttk.Scrollbar(body, orient="vertical", command=listing.yview)
         horizontal = ttk.Scrollbar(body, orient="horizontal", command=listing.xview)
         listing.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
@@ -714,6 +800,8 @@ class SoloWindow:
 
         ttk.Button(controls, text="使用所选课程", style="Primary.TButton", command=apply_selection).pack(side="right")
         ttk.Button(controls, text="取消", command=dialog.destroy).pack(side="right", padx=(0, 8))
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        listing.focus_set()
 
     # ---------- 任务历史 ----------
 
@@ -786,7 +874,9 @@ class SoloWindow:
         for item in tree.get_children():
             tree.delete(item)
         labels = {"running": "运行中", "success": "已完成", "failed": "异常", "stopped": "已停止"}
-        for entry in self.history_entries:
+        for index, entry in enumerate(self.history_entries):
+            state = entry.get("status") or "idle"
+            tags = (state, "alternate") if index % 2 else (state,)
             params = (
                 f"{entry.get('provider') or '无题库'} · "
                 f"{entry.get('jobs') or '?'} 线程 · {entry.get('speed') or '?'}x"
@@ -797,6 +887,7 @@ class SoloWindow:
                 "",
                 "end",
                 iid=entry.get("id"),
+                tags=tags,
                 values=(
                     entry.get("started_at", ""),
                     labels.get(entry.get("status"), entry.get("status", "")),
@@ -917,7 +1008,7 @@ class SoloWindow:
             force_video_time=bool(self.values["force_video_time"].get()),
             provider=self._tiku_values()["provider"],
         )
-        self.status_var.set("任务运行中")
+        self._set_status("任务运行中", "running")
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.fetch_courses_button.configure(state="disabled")
@@ -928,7 +1019,7 @@ class SoloWindow:
         if self.process and self.process.poll() is None:
             self.stop_requested = True
             terminate_worker(self.process)
-            self.status_var.set("正在停止")
+            self._set_status("正在停止", "stopped")
 
     def close(self):
         if self.after_id is not None:
@@ -1023,7 +1114,7 @@ class SoloWindow:
         if self.process and self.process.poll() is not None:
             code = self.process.returncode
             status = "stopped" if self.stop_requested else ("success" if code == 0 else "failed")
-            self.status_var.set(f"任务已结束（退出码 {code}）")
+            self._set_status(f"任务已结束（退出码 {code}）", status)
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
             self.process = None
