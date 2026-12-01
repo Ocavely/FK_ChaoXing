@@ -7,6 +7,8 @@ All notable changes to this project are documented here.
 - Added a queue for manually requested runs, with pause, resume, defer and cancel controls, plus an administrator-wide view.
 - Keep manually enabled queues active through successful launches and missed Beijing-time windows until paused or removed.
 - Redesign the responsive WebUI workspace, task records, queue, settings, account forms and administration.
+- Restyle the Windows desktop UI and add a compact README with an animated cover.
+- Consolidate release history and remove the local verification archive dependency from web packaging.
 
 ## [1.1.0] - 2026-11-30
 
@@ -30,6 +32,9 @@ All notable changes to this project are documented here.
 
 - Restored automatic completion-question answering after the upstream port.
 - Added completion-aware video handling and bounded verification retries.
+- Selectively adapted upstream PR #650 for opt-in full-duration media replay, without the upstream course-order and learning-count changes.
 - Prevented known secret-bearing configuration and runtime files from entering source control.
 
-Earlier release notes are available in `RELEASE_NOTES_1.0.md`, `RELEASE_NOTES_1.1.md`, and `RELEASE_NOTES_PR650.md`.
+## [1.0.0]
+
+- Initial standalone WebUI with user management, course selection, task logs, and deployment scripts.

@@ -22,9 +22,7 @@ ROOT_FILES = (
     ".env.example", ".gitignore", "app.py", "serve.py", "main.py", "setup.py",
     "gunicorn.conf.py", "requirements.txt", "pyproject.toml", "Dockerfile",
     "config_template.ini", "install.sh", "start.sh", "stop.sh", "status.sh",
-    "logs.sh", "LICENSE", "VERSION", "README.md", "RELEASE_WEB.md",
-    "RELEASE_CHECKLIST.md", "RELEASE_NOTES_1.0.md", "RELEASE_NOTES_1.1.md",
-    "RELEASE_NOTES_PR650.md", "UPSTREAM_REVIEW.md",
+    "logs.sh", "LICENSE", "VERSION", "README.md", "RELEASE_WEB.md", "CHANGELOG.md",
 )
 DIRECTORIES = ("api", "webapp", "resource", "deploy", "scripts", "tests")
 FORBIDDEN_PARTS = {"__pycache__", ".git", "venv", "var", "build", "dist", "verification"}
@@ -115,13 +113,6 @@ def main():
         "crc_and_file_hashes": "passed", "private_files_excluded": True,
         "extracted_directory": str(extracted.resolve()),
         "commands": [],
-        "prior_attempts": [{
-            "archive": "chaoxing-webui-20261104-224803.zip",
-            "exit": 1,
-            "stage": "HTTP startup",
-            "error": "ModuleNotFoundError: No module named 'waitress'",
-            "correction": "Install declared waitress dependency into isolated verification/runtime-deps; no global environment modification.",
-        }],
     }
     for command in (
         [sys.executable, "-X", "utf8", "-m", "compileall", "-q", "main.py", "app.py", "serve.py", "api", "webapp", "tests"],
@@ -186,21 +177,6 @@ def main():
             process.terminate()
             process.wait(timeout=15)
             report["http_service_exit_after_test_cleanup"] = process.returncode
-    # Reuse the existing transaction records without replacing them.
-    roles = ROOT / "verification/pr650-desktop"
-    report["prior_transaction_roles"] = {}
-    for name in ("MODIFIED_FILE.py", "DIFF_FILE.patch", "VERIFICATION.txt", "ROLLBACK.sh"):
-        path = roles / name
-        report["prior_transaction_roles"][name] = {"path": str(path.resolve()), "sha256": sha(path.read_bytes())}
-    report["prior_behavior_recheck"] = []
-    for label, file in (
-        ("BASELINE", roles / "pre-ai/solo_gui.py"),
-        ("MODIFIED", roles / "MODIFIED_FILE.py"),
-        ("ROLLBACK", roles / "AI-ROLLBACK-pre-ai.py"),
-    ):
-        result = run([sys.executable, "-X", "utf8", str(roles / "behavior_probe.py"), str(file)], ROOT, env)
-        assert result["exit"] == 0
-        report["prior_behavior_recheck"].append({"label": label, **result})
     report["limits"] = [
         "Dependencies supplied by existing local Python; fresh Linux dependency installation not executed.",
         "No live platform account or AI credentials used.",

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="230" viewBox="0 0 840 230" role="img" aria-labelledby="title description">
+  <title id="title">Study Workspace</title>
+  <desc id="description">An open notebook with a bookmark, a task timeline, and a small desktop window.</desc>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .book { animation: material-in 580ms cubic-bezier(.23,1,.32,1) both; }
+      .bookmark { animation: bookmark-in 650ms 100ms cubic-bezier(.23,1,.32,1) both; }
+      .workspace { animation: material-in 640ms 170ms cubic-bezier(.23,1,.32,1) both; }
+      .desktop { animation: material-in 580ms 440ms cubic-bezier(.23,1,.32,1) both; }
+      .connector { stroke-dasharray: 1 1; animation: draw-in 470ms 180ms cubic-bezier(.23,1,.32,1) both; }
+      .progress path { transform-box: fill-box; transform-origin: left; animation: progress-in 590ms 370ms cubic-bezier(.23,1,.32,1) both; }
+      .progress path:nth-child(2) { animation-delay: 460ms; }
+      .progress path:nth-child(3) { animation-delay: 550ms; }
+      .console-line { stroke-dasharray: 1 1; animation: draw-in 420ms 670ms cubic-bezier(.23,1,.32,1) both; }
+      .console-line + .console-line { animation-delay: 790ms; }
+      .sweep { animation: sheen-pass 730ms 470ms cubic-bezier(.23,1,.32,1) both; }
+      .stamp { transform-box: fill-box; transform-origin: center; animation: stamp-in 540ms 760ms cubic-bezier(.23,1,.32,1) both; }
+      @keyframes material-in {
+        from { transform: translateY(8px); opacity: .5; }
+        to { transform: translateY(0); opacity: 1; }
+      }
+      @keyframes bookmark-in {
+        from { transform: translateY(-10px); opacity: .55; }
+        to { transform: translateY(0); opacity: 1; }
+      }
+      @keyframes progress-in {
+        from { transform: scaleX(.18); opacity: .35; }
+        to { transform: scaleX(1); opacity: 1; }
+      }
+      @keyframes draw-in {
+        from { stroke-dashoffset: 1; }
+        to { stroke-dashoffset: 0; }
+      }
+      @keyframes sheen-pass {
+        0% { transform: translateX(-72px); opacity: 0; }
+        25% { opacity: .58; }
+        100% { transform: translateX(244px); opacity: 0; }
+      }
+      @keyframes stamp-in {
+        from { transform: translateY(-5px) scale(.75); opacity: .35; }
+        to { transform: translateY(0) scale(1); opacity: 1; }
+      }
+    }
+  </style>
+  <defs>
+    <clipPath id="workspace-clip"><rect x="372" y="57" width="232" height="117" rx="7"/></clipPath>
+    <linearGradient id="sheen"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="838" height="228" rx="12" fill="#eef6f1" stroke="#d5e5dc"/>
+  <path d="M35 37H805M35 194H805" stroke="#d2e3d9" stroke-dasharray="2 6"/>
+  <path d="M32 115H63m714 0h31" stroke="#a6c9b8" stroke-width="2" stroke-linecap="round"/>
+  <g class="book">
+  <path d="M82 72c48-14 84-11 113 5 29-16 65-19 113-5v98c-45-12-82-8-113 10-31-18-68-22-113-10z" fill="#bedfce"/>
+  <path d="M88 65c43-14 77-9 107 7 30-16 64-21 107-7v94c-42-12-76-9-107 13-31-22-65-25-107-13z" fill="#fffdfa" stroke="#51836e" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M195 73v98M110 91c24-4 43-2 62 5m-62 14c24-4 43-2 62 5m-62 14c24-4 43-2 62 5m46-38c18-7 38-9 62-5m-62 24c18-7 38-9 62-5m-62 24c18-7 38-9 62-5" fill="none" stroke="#83aa98" stroke-width="2" stroke-linecap="round"/>
+  <path class="bookmark" d="M249 59c8-1 16-1 24 0v57l-12-7-12 7z" fill="#efb68e" stroke="#a66541" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+  <path class="connector" pathLength="1" d="M323 116h31m-6-6 6 6-6 6" fill="none" stroke="#7ca993" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g class="workspace">
+  <rect x="370" y="55" width="236" height="121" rx="8" fill="#fffdfa" stroke="#a4c6b5" stroke-width="2"/>
+  <path d="M371 64a8 8 0 0 1 8-8h218a8 8 0 0 1 8 8v19H371z" fill="#dcece4"/>
+  <path d="M390 69h13m8 0h13" stroke="#398267" stroke-width="3" stroke-linecap="round"/>
+  <path d="M390 132h196" stroke="#e2ede7" stroke-width="8" stroke-linecap="round"/>
+  <path d="M424 126v12m33-12v12m33-12v12m33-12v12m33-12v12" stroke="#bad4c7"/>
+  <g class="progress" fill="none" stroke-width="8" stroke-linecap="round">
+    <path d="M398 132h32" stroke="#4b987c"/>
+    <path d="M496 132h38" stroke="#cf9162"/>
+    <path d="M553 132h23" stroke="#769bc1"/>
+  </g>
+  <path d="M390 103h44m-44 49h21m12 0h34" stroke="#95b4a6" stroke-width="3" stroke-linecap="round"/>
+  <g clip-path="url(#workspace-clip)">
+    <path class="sweep" d="M370 55h44l-55 121h-44z" fill="url(#sheen)" opacity="0"/>
+  </g>
+  <g class="stamp" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="557" y="92" width="29" height="20" rx="4" fill="#e1f1e8"/>
+    <path d="m566 102 4 4 7-8" stroke="#38765e" stroke-width="2"/>
+  </g>
+  </g>
+  <g class="desktop">
+  <rect x="632" y="80" width="128" height="96" rx="8" fill="#fff3e8" stroke="#dbb598" stroke-width="2"/>
+  <path d="M633 102h126m-112-11h18" stroke="#d8ab8b" stroke-width="2" stroke-linecap="round"/>
+  <rect x="645" y="112" width="102" height="50" rx="4" fill="#233a39"/>
+  <g fill="none" stroke="#a2d7c1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path class="console-line" pathLength="1" d="m654 125 4 4-4 4m10 0h14"/>
+    <path class="console-line" pathLength="1" d="M654 145h34m7 0h19"/>
+  </g>
+  </g>
+</svg>
