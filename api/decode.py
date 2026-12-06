@@ -455,6 +455,15 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
         包含表单数据和问题列表的字典
     """
     soup = BeautifulSoup(html_content, "lxml")
+    form_tag = soup.find("form")
+    question_tags = form_tag.find_all("div", class_="singleQuesId") if form_tag else []
+    # 回顾页每道题各有一个展示用表单，并没有包住题目的答题表单。
+    if not question_tags and soup.select_one(".singleQuesId .readCompreHensionItem .myAnswerBx"):
+        if not soup.select_one("form .singleQuesId"):
+            return {"questions": [], "read_only_review": True}
+    if form_tag is None:
+        return {"questions": []}
+
     form_data = _extract_form_data(soup)
 
     # 检查是否存在字体加密
@@ -468,7 +477,7 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
 
     # 处理所有问题
     questions = []
-    for div_tag in soup.find("form").find_all("div", class_="singleQuesId"):
+    for div_tag in question_tags:
         question = _process_question(div_tag, font_decoder)
         if question:
             questions.append(question)
@@ -490,6 +499,8 @@ def _extract_form_data(soup: BeautifulSoup) -> Dict[str, Any]:
 
     # 提取所有非答案字段的input
     for input_tag in form_tag.find_all("input"):
+        if input_tag.find_parent(class_="readCompreHensionItem"):
+            continue
         name_attr = input_tag.attrs.get("name")
         if name_attr is None:
             continue
@@ -517,8 +528,17 @@ def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
     """处理单个问题"""
     # 提取问题ID和题目类型
     question_id = div_tag.attrs.get("data", "")
-    q_type_code = div_tag.find("div", class_="TiMu").attrs.get("data", "")
+    grouped = div_tag.find("div", class_="singleQuesId") is not None
+    type_tag = div_tag.find("div", class_="TiMu")
+    q_type_code = ""
+    if type_tag is not None and type_tag.find_parent("div", class_="singleQuesId") is div_tag:
+        q_type_code = type_tag.get("data", "")
+    if q_type_code == "15" or div_tag.select_one(".readCompreHensionItem"):
+        return _process_reading_question(div_tag, question_id, q_type_code, font_decoder)
     q_type = _get_question_type(q_type_code)
+    if grouped or not question_id:
+        # 父题容器不能复用普通单题的选项和答案字段。
+        return {"id": question_id, "type": "grouped" if grouped else "unknown"}
 
     # 提取题目内容和选项
     title_div = div_tag.find("div", class_="Zy_TItle")
@@ -545,6 +565,75 @@ def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
     }
 
 
+def _process_reading_question(div_tag, question_id, type_code, font_decoder) -> Dict[str, Any]:
+    unsupported = {"id": question_id, "type": "reading_unsupported"}
+    wrapper = div_tag.select_one(".readComprehensionQues")
+    if type_code != "15" or not question_id or not wrapper or wrapper.get("data") != question_id:
+        return unsupported
+
+    title = div_tag.select_one(".Zy_TItle")
+    passage = title.get_text(" ", strip=True) if title else ""
+    if not passage:
+        return unsupported
+    if font_decoder:
+        passage = font_decoder.decode(passage)
+
+    children = []
+    seen_items = set()
+    seen_inputs = set()
+    for item in wrapper.select(".readCompreHensionItem"):
+        control = item.select_one("ul[qtype][itemid][data]")
+        stem = item.select_one(".clear > .clearfix")
+        if not control or not stem:
+            return unsupported
+        item_id, input_id, code = control["itemid"], control["data"], control["qtype"]
+        if (not item_id or not input_id or item_id in seen_items or input_id in seen_inputs
+                or code not in {"0", "1", "2", "3", "4"}):
+            return unsupported
+        seen_items.add(item_id)
+        seen_inputs.add(input_id)
+
+        stem_text = stem.get_text(" ", strip=True)
+        if not stem_text:
+            return unsupported
+        if font_decoder:
+            stem_text = font_decoder.decode(stem_text)
+        title = f"阅读材料：{passage}\n小题：{stem_text}"
+        options = []
+        blank_count = 0
+        if code in {"0", "1"}:
+            options = [_extract_choices(li, font_decoder) for li in control.find_all("li", recursive=False)]
+            if len(options) < 2 or any(not re.match(r"^[A-Z]", option) for option in options):
+                return unsupported
+        elif code == "2":
+            blank = item.find("input", id=f"blankNum{input_id}")
+            value = blank.get("value", "") if blank else ""
+            if not re.fullmatch(r"[1-9][0-9]?", value):
+                return unsupported
+            blank_count = int(value)
+            title += f"\n填空数：{blank_count}，请按顺序为每个空给出一个答案。"
+
+        children.append({
+            "id": input_id,
+            "item_id": item_id,
+            "type_code": code,
+            "type": _get_question_type(code),
+            "title": title,
+            "options": "\n".join(sorted(options)),
+            "blank_count": blank_count,
+            "answerField": {f"answer{input_id}": ""},
+        })
+
+    if not children:
+        return unsupported
+    return {
+        "id": question_id,
+        "type": "reading",
+        "children": children,
+        "answerField": {f"answertype{question_id}": type_code},
+    }
+
+
 def _get_question_type(type_code: str) -> str:
     """根据题型代码返回题型名称"""
     type_map = {
@@ -559,7 +648,8 @@ def _get_question_type(type_code: str) -> str:
     if type_code in type_map:
         return type_map[type_code]
 
-    logger.info(f"未知题型代码 -> {type_code}")
+    code = type_code if re.fullmatch(r"[0-9]{1,6}", type_code) else "缺失或无效"
+    logger.info("未知题型代码 -> {}", code)
     return "unknown"
 
 
