@@ -39,7 +39,7 @@ from flask import (
 
 from .auth import login_required
 from .config_service import load_profile, write_ini
-from .db import execute, query_all, query_one, utcnow
+from .db import active_profile_run, execute, query_all, query_one, utcnow
 
 homework_bp = Blueprint("homework", __name__)
 
@@ -211,6 +211,11 @@ def _cleanup_work_dir(work_dir: Path) -> None:
             pass
 
 
+def _cli_path(project_root) -> Path:
+    """作业 CLI 的绝对路径：Web 起子进程时调它（发布包必须包含该文件）。"""
+    return Path(str(project_root)) / "homework_cli.py"
+
+
 def _user_dir() -> Path:
     path = Path(current_app.config["USER_DATA_DIR"]) / str(g.user["id"])
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -319,6 +324,15 @@ def create_job():
         }), 400
 
     _reap_stale_jobs(g.user["id"])
+    # 与课程任务共用「每个配置档案一个活动运行体」的锁：同账号不能一边学习一边答作业
+    conflict = active_profile_run(None, profile["id"])
+    if conflict and conflict["kind"] == "task":
+        return jsonify({
+            "ok": False,
+            "error": (f"该配置正在运行课程任务 #{conflict['id']}，"
+                      "请等待任务结束后再使用作业答题"),
+            "task_id": conflict["id"],
+        }), 409
     running = _active_job(g.user["id"])
     if running:
         return jsonify({
@@ -340,6 +354,15 @@ def create_job():
     log_dir = user_dir / "logs"
     log_dir.mkdir(mode=0o700, exist_ok=True)
 
+    cli_path = _cli_path(current_app.config["PROJECT_ROOT"])
+    if not cli_path.is_file():
+        # 打包漏文件时立刻给出可读原因（否则子进程只会报 No such file）
+        current_app.logger.error("作业入口缺失：%s", cli_path)
+        return jsonify({
+            "ok": False,
+            "error": f"当前部署缺少作业入口文件 homework_cli.py（{cli_path}），请更新到最新发布包",
+        }), 500
+
     try:
         cursor = execute(
             "INSERT INTO homework_jobs(user_id,profile_id,action,params,status,created_at)"
@@ -355,6 +378,22 @@ def create_job():
             "ok": False,
             "error": "已有作业任务在运行，请等待结束后再试",
             "job_id": running["id"] if running else None,
+        }), 409
+
+    # 插入后再核对一次课程任务：两个入口同时发起时，谁后到谁退让（插入与检查不可能
+    # 用一个跨表事务串起来，这里用「二次校验 + 回滚」把窗口压到最小）
+    late_conflict = active_profile_run(None, profile["id"])
+    if late_conflict and late_conflict["kind"] == "task":
+        execute(
+            "UPDATE homework_jobs SET status='failed', error=?, finished_at=?"
+            " WHERE id=? AND status IN ('queued','running')",
+            (f"课程任务 #{late_conflict['id']} 同时启动，作业任务已取消", utcnow(), job_id),
+        )
+        return jsonify({
+            "ok": False,
+            "error": f"该配置同时启动了课程任务 #{late_conflict['id']}，作业任务已取消",
+            "job_id": job_id,
+            "task_id": late_conflict["id"],
         }), 409
 
     work_dir = user_dir / f"homework-{job_id}"

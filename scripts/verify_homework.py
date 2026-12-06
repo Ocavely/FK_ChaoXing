@@ -326,6 +326,93 @@ def check_secrets(report):
         report.ok("新增文件无硬编码凭据")
 
 
+def check_release_packaging(report):
+    """网页发布包必须带上作业链路（曾漏打包 homework_cli.py）。"""
+    packaging = read("scripts/package_web_release.py") or ""
+    if '"homework_cli.py"' in packaging:
+        report.ok("发布包白名单包含 homework_cli.py")
+    else:
+        report.error("发布包白名单缺少 homework_cli.py（发布后会无法作答）")
+    if '"docs"' in packaging:
+        report.ok("发布包包含 docs/")
+    else:
+        report.warn("发布包未包含 docs/")
+    for marker, label in (
+        ('extracted / "homework_cli.py"', "打包后断言 homework_cli.py 存在"),
+        ('"homework_cli.py", "api", "webapp", "tests"', "compileall 覆盖作业入口"),
+        ("homework_cli.py\", \"--help\"", "打包体实跑 homework_cli --help"),
+    ):
+        if marker in packaging:
+            report.ok("发布包自检：%s" % label)
+        else:
+            report.warn("发布包自检缺少：%s" % label)
+
+
+def check_shared_profile_lock(report):
+    """作业任务与课程任务必须共用同一把档案级互斥锁。"""
+    db_text = read("webapp/db.py") or ""
+    homework_text = read("webapp/homework.py") or ""
+    dashboard = read("webapp/dashboard.py") or ""
+    scheduler = read("webapp/scheduler.py") or ""
+
+    shared = "def active_profile_run" in db_text and "homework_jobs" in db_text
+    report.ok("db 层提供 active_profile_run（课程任务 + 作业任务共用）") if shared else \
+        report.error("db 层缺少 active_profile_run 共享锁")
+
+    if "active_profile_run" in homework_text:
+        report.ok("作业创建前查同一把锁")
+    else:
+        report.error("作业创建未检查共享锁（同账号会并行运行）")
+
+    for name, text in (("dashboard", dashboard), ("scheduler", scheduler)):
+        if "active_profile_task" in text or "active_profile_run" in text:
+            report.ok("%s 启动路径走共享锁" % name)
+        else:
+            report.error("%s 启动路径未走共享锁" % name)
+
+    if "late_conflict" in homework_text:
+        report.ok("作业侧有插入后二次校验（缩小跨表竞态窗口）")
+    else:
+        report.warn("作业侧缺少插入后二次校验")
+
+
+def check_image_handling(report):
+    """图片题干/选项：不能把 <img> 写进题库文本，也不能对多图选项乱猜。"""
+    decode_text = read("api/decode.py") or ""
+    matcher = read("api/ocs_matcher.py") or ""
+    homework = read("api/homework.py") or ""
+
+    if "IMAGE_MARKER" in decode_text and "images" in decode_text:
+        report.ok("decode 用 [图片] 占位并输出 images 元数据")
+    else:
+        report.error("decode 未处理图片占位/元数据")
+
+    if '<img src=' in decode_text and 'content.append(f\'<img src="{img_url}">\')' in decode_text:
+        report.error("decode 仍把 <img src> 原样写进题干文本")
+    elif "IMAGE_MARKER" in decode_text:
+        report.ok("题干不再写入 <img src> 原文")
+
+    if "def is_image_only_option" in matcher and "count_image_options" in matcher:
+        report.ok("匹配层提供图片选项判定/统计")
+    else:
+        report.error("匹配层缺少图片选项判定")
+
+    if "image_only" in matcher and "len(image_only) >= 2" in matcher:
+        report.ok("多图选项 + 文本答案时直接放弃（不猜）")
+    else:
+        report.error("多图选项仍可能被文本相似度误选")
+
+    if "_letter_indexes" in matcher:
+        report.ok("字母答案按位置落位（图片选项唯一可靠路径）")
+    else:
+        report.error("缺少字母答案按位置落位")
+
+    if "image_skipped" in homework and "count_image_options" in homework:
+        report.ok("作业汇总统计 image_skipped / image_options")
+    else:
+        report.error("作业汇总未统计图片跳过情况")
+
+
 def main():
     parser = argparse.ArgumentParser(description="作业答题接入深度扫描")
     parser.add_argument("--strict", action="store_true", help="有警告也返回非 0")
@@ -350,6 +437,10 @@ def main():
     print("== 6. 接线完整性 ==")
     check_wiring(report)
     check_safety_switches(report)
+    print("== 7. 发布包 / 共享锁 / 图片题 ==")
+    check_release_packaging(report)
+    check_shared_profile_lock(report)
+    check_image_handling(report)
 
     code = report.render()
     if args.strict and report.warnings:

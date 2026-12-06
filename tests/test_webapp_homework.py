@@ -456,5 +456,103 @@ class HomeworkConcurrencyAndStateTests(unittest.TestCase):
         self.assertTrue(parsed["truncated"])
 
 
+class HomeworkSharedLockTests(unittest.TestCase):
+    """作业任务与课程任务共用「每个配置档案一个活动运行体」的锁。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.app = create_app({
+            "TESTING": True, "SECRET_KEY": "s",
+            "DATA_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            "DATABASE": str(root / "test.db"), "USER_DATA_DIR": str(root / "users"),
+        })
+        with self.app.app_context():
+            from webapp.homework import ensure_schema
+
+            ensure_schema()
+            execute("INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?)",
+                    ("bob", generate_password_hash("BobPass123"), "user", utcnow()))
+            self.uid = query_one("SELECT id FROM users WHERE username='bob'")["id"]
+            cfg = {k: dict(v) for k, v in DEFAULT_CONFIG.items()}
+            cfg["common"].update({"username": "13800000000", "password": "x"})
+            save_config(self.uid, cfg)
+            self.pid = query_one("SELECT id FROM config_profiles WHERE user_id=?",
+                                 (self.uid,))["id"]
+        self.client = self.app.test_client()
+        self.client.get("/login")
+        with self.client.session_transaction() as session:
+            token = session["csrf_token"]
+        self.client.post("/login", data={"username": "bob", "password": "BobPass123",
+                                        "csrf_token": token})
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _csrf(self):
+        self.client.get("/login")
+        with self.client.session_transaction() as session:
+            return session["csrf_token"]
+
+    def _post(self, **extra):
+        data = {"csrf_token": self._csrf(), "action": "list", "profile_id": str(self.pid)}
+        data.update(extra)
+        return self.client.post("/homework/jobs", data=data)
+
+    def _insert_task(self, profile_id, status="running"):
+        with self.app.app_context():
+            cursor = execute(
+                "INSERT INTO tasks(user_id,status,config_snapshot,fingerprint,profile_id,"
+                "log_path,created_at) VALUES(?,?,?,?,?,?,?)",
+                (self.uid, status, "{}", "fp", profile_id, "", utcnow()),
+            )
+            return cursor.lastrowid
+
+    def test_active_course_task_blocks_homework_job(self):
+        task_id = self._insert_task(self.pid)
+        response = self._post()
+        self.assertEqual(response.status_code, 409)
+        payload = response.get_json()
+        self.assertIn("课程任务", payload["error"])
+        self.assertEqual(payload["task_id"], task_id)
+
+    def test_homework_job_makes_profile_busy_for_course_tasks(self):
+        with patch("webapp.homework.subprocess.Popen"):
+            self.assertEqual(self._post().status_code, 202)
+        with self.app.app_context():
+            from webapp.db import active_profile_task
+
+            busy = active_profile_task(None, self.pid)
+        self.assertIsNotNone(busy)
+        self.assertEqual(busy["kind"], "homework")
+
+    def test_course_task_on_other_profile_does_not_block(self):
+        with self.app.app_context():
+            execute("INSERT INTO config_profiles(user_id,name,encrypted_config,created_at,updated_at)"
+                    " VALUES(?,?,?,?,?)",
+                    (self.uid, "第二个", "x", utcnow(), utcnow()))
+            other = query_one("SELECT MAX(id) AS id FROM config_profiles WHERE user_id=?",
+                              (self.uid,))["id"]
+        self._insert_task(other)
+        with patch("webapp.homework.subprocess.Popen"):
+            self.assertEqual(self._post().status_code, 202)
+
+    def test_late_course_task_cancels_queued_job(self):
+        """插入后再核对：两个入口同时发起时，作业任务让位并标 failed。"""
+        real = {"kind": "task", "id": 999, "status": "running"}
+        with patch("webapp.homework.active_profile_run", side_effect=[None, real]), \
+                patch("webapp.homework.subprocess.Popen") as popen:
+            response = self._post()
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("同时启动", response.get_json()["error"])
+        popen.assert_not_called()
+        job_id = response.get_json()["job_id"]
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT status FROM homework_jobs WHERE id=?", (job_id,))["status"],
+                "failed",
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

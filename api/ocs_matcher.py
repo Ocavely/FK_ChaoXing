@@ -37,6 +37,11 @@ __all__ = [
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
+# decode 对图片的占位标记（题干与选项共用）
+IMAGE_MARKER = "[图片]"
+_IMAGE_ONLY = re.compile(r"^[\s\u3000]*\[图片\][\s\u3000]*$")
+_ALNUM_SEPARATORS = re.compile(r"[#,.，、;；/|+\s]+")
+
 # 学习通选项标签：A、 A. A． A) A） A: A： A- 等
 OPTION_LABEL_PATTERN = re.compile(r"^\s*[A-Za-z]\s*[、.．)）:：\-]\s*")
 
@@ -65,6 +70,46 @@ def options_to_list(options: Any) -> List[str]:
     return [line.strip() for line in text.split("\n") if line.strip()]
 
 
+def is_image_only_option(option: Any) -> bool:
+    """选项是否「只有一张图」（文本里只剩 [图片] 占位）。"""
+    return bool(_IMAGE_ONLY.match(str(option or "")))
+
+
+def count_image_options(options: Any) -> int:
+    """统计纯图片选项个数（供作业汇总判断「这题没法用文本比对」）。"""
+    return sum(1 for option in options_to_list(options)
+               if is_image_only_option(strip_option_label(option)))
+
+
+def _is_letter_answer(answers: Sequence[str], option_count: int) -> bool:
+    """题库给的是纯字母答案（A / AC / A#C）时，图片选项也能按位置落位。"""
+    return _letter_indexes(answers, option_count) is not None
+
+
+def _letter_indexes(answers: Sequence[str], option_count: int) -> Optional[List[int]]:
+    """把「纯字母答案」解析成从 0 开始的选项下标；不是字母答案返回 None。"""
+    if option_count <= 0:
+        return None
+    limit = min(option_count, len(LETTERS))
+    pieces = [piece.strip() for answer in answers
+              for piece in _ALNUM_SEPARATORS.split(str(answer)) if piece.strip()]
+    if not pieces:
+        return None
+    indexes: List[int] = []
+    for piece in pieces:
+        # “AC”“ABD” 这种连写按字符拆；含非字母字符则整体判为文本答案
+        chunk = piece if len(piece) > 1 else piece
+        if not chunk.isalpha() or not chunk.isascii():
+            return None
+        for char in chunk:
+            position = LETTERS.index(char.upper()) if char.upper() in LETTERS else -1
+            if position < 0 or position >= limit:
+                return None
+            if position not in indexes:
+                indexes.append(position)
+    return indexes or None
+
+
 def match_answer(
     q_type: str,
     options: Any,
@@ -82,7 +127,16 @@ def match_answer(
     try:
         raw_options = options_to_list(options)
         # 剥标签后再交给内核：内核返回的项就是这里的下标对应项
-        options_clean = [strip_option_label(option) for option in raw_options]
+        # 图片占位标记只是「这里有一张图」的元信息，参与文本比对会把“北京[图片]”
+        # 和答案“北京”判成不同项，所以比对前先摘掉；纯图片选项保留标记用于跳过判断。
+        options_clean = []
+        for option in raw_options:
+            text = strip_option_label(option)
+            without_marker = text.replace(IMAGE_MARKER, "").strip()
+            if without_marker:
+                options_clean.append(without_marker)
+            else:
+                options_clean.append(IMAGE_MARKER if IMAGE_MARKER in text else "")
 
         if isinstance(bank_answer, (list, tuple)):
             answers = [str(item) for item in bank_answer if str(item).strip()]
@@ -94,14 +148,6 @@ def match_answer(
             return ""
 
         kind = str(q_type or "").lower()
-        # 单选题的选项恰好是「对/错」时，用判断题逻辑挑选项，但仍按单选提交字母
-        # （题型来自 decode 的 type 字段，比 OCS 的 DOM 推断更可靠）。
-        if kind == "single" and is_judgement_options(options_clean):
-            judged = resolve_judgement([answers], options_clean)
-            option = judged.get("option")
-            if judged.get("finish") and option in options_clean:
-                return LETTERS[options_clean.index(option)]
-            return ""
 
         if kind == "completion":
             # 作业/测验的填空提交按空数用 '\n' 或 '#' 切分（见 api.base
@@ -111,6 +157,32 @@ def match_answer(
         if kind in ("shortanswer", "essay", "简答"):
             # 简答题没有选项，题库命中就直接用原文（否则覆盖率永远算 0）
             return _normalize_completion(answers)
+
+        # 单选题的选项恰好是「对/错」时，用判断题逻辑挑选项，但仍按单选提交字母
+        # （题型来自 decode 的 type 字段，比 OCS 的 DOM 推断更可靠）。
+        if kind == "single" and is_judgement_options(options_clean):
+            judged = resolve_judgement([answers], options_clean)
+            option = judged.get("option")
+            if judged.get("finish") and option in options_clean:
+                return LETTERS[options_clean.index(option)]
+            return ""
+
+        # 字母答案（A / AC / A#C）直接按位置落位：图片选项没有文本，只有这条路可靠
+        indexes = _letter_indexes(answers, len(options_clean))
+        if indexes is not None:
+            if kind == "single" and len(indexes) != 1:
+                return ""
+            if kind in ("single", "multiple"):
+                return "".join(LETTERS[index] for index in sorted(indexes))
+
+        # 图片题：两个以上选项都是图片时，文本答案无法判断指向哪张图。
+        # 若这里硬跑相似度，所有图片都归一成同一个占位串 → 100% 相似 → 必然乱选，
+        # 因此文本答案遇到多图选项一律视为未命中，交给覆盖率统计。
+        if kind in ("single", "multiple"):
+            image_only = [index for index, option in enumerate(options_clean)
+                          if is_image_only_option(option)]
+            if len(image_only) >= 2:
+                return ""
 
         # 多选：题库可能一次返回多个答案（列表 = 同一题的多段答案），
         # 先合并成一份再交给内核，才能得到 "AC" 而不是只有第一个选项。

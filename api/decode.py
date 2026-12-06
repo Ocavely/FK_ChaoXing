@@ -14,6 +14,10 @@ from bs4 import BeautifulSoup, NavigableString
 from api.font_decoder import FontDecoder
 from api.logger import logger
 
+# 题干/选项里的图片统一替换成这个标记：既保留「这里有图」的信息，又不把
+# <img src="...">/长 URL 带进题库查询、缓存键和相似度计算（图片无法文本比对）。
+IMAGE_MARKER = "[图片]"
+
 
 def decode_course_list(html_text: str) -> List[Dict[str, str]]:
     """
@@ -525,10 +529,17 @@ def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
     options_list = div_tag.find("ul").find_all("li") if div_tag.find("ul") else []
 
     # 解析题目和选项
-    q_title = _extract_title(title_div, font_decoder)
+    q_title_raw = _extract_title(title_div, font_decoder)
+    # 题干里的图只用于统计与展示提示，不进入题库查询文本（图片 URL/占位符会拉低命中率）
+    stem_images = q_title_raw.count(IMAGE_MARKER)
+    q_title = q_title_raw.replace(IMAGE_MARKER, "").strip()
     q_options = []
+    image_options = 0
     for li in options_list:
-        q_options.append(_extract_choices(li, font_decoder))
+        option_text = _extract_choices(li, font_decoder)
+        if IMAGE_MARKER in option_text or (li.find("img") and not option_text.replace(IMAGE_MARKER, "").strip("、.()（）A-Za-z ")):
+            image_options += 1
+        q_options.append(option_text)
     # 排序选项
     q_options.sort()
     q_options = '\n'.join(q_options)
@@ -538,6 +549,13 @@ def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
         "title": q_title,
         "options": q_options,
         "type": q_type,
+        # 图片题信息：题干含图 / 选项含图的数量。图片无法用文本比对，
+        # 上层据此避免「图片选项互相比成 100% 相似」的误判。
+        "images": {
+            "stem": stem_images,
+            "options": image_options,
+            "option_total": len(options_list),
+        },
         "answerField": {
             f"answer{question_id}": "",
             f"answertype{question_id}": q_type_code,
@@ -574,8 +592,8 @@ def _extract_title(element, font_decoder=None) -> str:
         if isinstance(item, NavigableString):
             content.append(item.string or "")
         elif item.name == "img":
-            img_url = item.get("src", "")
-            content.append(f'<img src="{img_url}">')
+            # 图片用统一标记占位（不要写入 src，否则题目文本会带一串 URL）
+            content.append(IMAGE_MARKER)
 
     raw_content = "".join(content)
     cleaned_content = raw_content.replace("\r", "").replace("\t", "").replace("\n", "")
@@ -588,14 +606,16 @@ def _extract_title(element, font_decoder=None) -> str:
 
 
 def _extract_choices(element, font_decoder=None) -> str:
-    """提取选项内容，支持解码加密字体"""
+    """提取选项内容，支持解码加密字体与图片选项"""
     if not element:
         return ""
 
-    # 提取aria-label属性值作为选项，解决#474
+    has_image = bool(element.find("img"))
+    # 提取aria-label属性值作为选项，解决#474（图片选项常常没有文本）
     choice = element.get("aria-label") or element.get_text()
     if not choice:
-        return ""
+        # 纯图片选项：保留占位，避免被当成空选项而错位/误判
+        return IMAGE_MARKER if has_image else ""
 
     cleaned_content = re.sub(r"[\r\t\n]", "", choice)
 
@@ -605,5 +625,9 @@ def _extract_choices(element, font_decoder=None) -> str:
     cleaned_content = cleaned_content.strip()
     if cleaned_content.endswith("选择"):
         cleaned_content = cleaned_content[:-2].rstrip()
+
+    # 图+文混排的选项（如“A、下图所示” + <img>）也标注出来
+    if has_image and IMAGE_MARKER not in cleaned_content:
+        cleaned_content = (cleaned_content + IMAGE_MARKER).strip()
 
     return cleaned_content

@@ -28,7 +28,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from api.decode import decode_questions_info
-from api.ocs_matcher import apply_answers
+from api.ocs_matcher import apply_answers, count_image_options
 
 __all__ = [
     "HomeworkItem",
@@ -580,12 +580,32 @@ class HomeworkRunner:
         self.tiku = tiku
         self.client = client or HomeworkClient()
         self.options = HomeworkPlanner.normalize_options(options)
+        # 最近一次 _fill_questions 的图片题统计（作答汇总要用）
+        self.last_stats: Dict[str, int] = {
+            "image_questions": 0, "image_options": 0, "image_skipped": 0,
+        }
 
     # ---- 内部 ----
     def _fill_questions(self, questions: Dict[str, Any]) -> Tuple[int, int]:
-        """题库作答 + OCS 落位，返回 (命中题数, 总题数)。"""
+        """题库作答 + OCS 落位，返回 (命中题数, 总题数)。
+
+        图片题统计写进 ``self.last_stats``：选项是图片时文本无法比对，
+        只有题库给字母答案才能落位；其余情况按未命中计入覆盖率。
+        """
         items = questions.get("questions") or []
         total = len(items)
+        stats = {"image_questions": 0, "image_options": 0, "image_skipped": 0}
+        for question in items:
+            images = question.get("images") or {}
+            stem_images = int(images.get("stem") or 0)
+            option_images = int(images.get("options") or 0)
+            if not option_images:
+                # 没有 decode 元数据（老解析路径/测试数据）时按占位标记兜底
+                option_images = count_image_options(question.get("options"))
+            if stem_images or option_images:
+                stats["image_questions"] += 1
+            stats["image_options"] += option_images
+        self.last_stats = stats
         if total == 0:
             return 0, 0
 
@@ -617,7 +637,15 @@ class HomeworkRunner:
             else:
                 question["answerField"][f"answer{qid}"] = ""
                 question[f"answerSource{qid}"] = "empty"
+                if count_image_options(question.get("options")) >= 2:
+                    # 多图选项 + 题库只给了文本答案：无法确定是哪张图，如实计入未命中
+                    stats["image_skipped"] += 1
+                    logger.info(
+                        "含图片选项且题库未给出字母答案，跳过："
+                        f"{str(question.get('title', ''))[:30]}"
+                    )
 
+        self.last_stats = stats
         return hit, total
 
     def answer_one(self, item: HomeworkItem, submit: Optional[bool] = None) -> Dict[str, Any]:
@@ -651,7 +679,11 @@ class HomeworkRunner:
         )
         questions["pyFlag"] = py_flag
 
-        result.update(total=total, hit=hit, cover_rate=cover_rate, py_flag=py_flag)
+        stats = getattr(self, "last_stats", {}) or {}
+        result.update(total=total, hit=hit, cover_rate=cover_rate, py_flag=py_flag,
+                      image_questions=stats.get("image_questions", 0),
+                      image_options=stats.get("image_options", 0),
+                      image_skipped=stats.get("image_skipped", 0))
         logger.info(
             f"作业[{item.title or item.work_id}] 覆盖率 {cover_rate * 100:.0f}%"
             f"（{hit}/{total}），模式={'提交' if py_flag == '' else '仅保存'}"
@@ -681,12 +713,17 @@ class HomeworkRunner:
             "succeeded": 0,
             "saved_only": 0,
             "failed": 0,
+            "image_questions": 0,
+            "image_options": 0,
+            "image_skipped": 0,
             "results": [],
             "error": "",
         }
         for index, (_course, item) in enumerate(selected):
             outcome = self.answer_one(item, submit=submit)
             summary["results"].append(outcome)
+            for key in ("image_questions", "image_options", "image_skipped"):
+                summary[key] += int(outcome.get(key) or 0)
             if outcome["ok"]:
                 summary["succeeded"] += 1
                 if outcome["submitted"] is False:

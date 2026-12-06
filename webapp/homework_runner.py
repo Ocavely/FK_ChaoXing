@@ -115,8 +115,12 @@ def main():
     try:
         with log_path.open("a", encoding="utf-8", buffering=1) as log:
             log.write(f"[{log_stamp()}] 作业任务 #{job_id} 开始（{action}）\n")
+            cli_path = project_root / "homework_cli.py"
+            if not cli_path.is_file():
+                # 发布包漏打包时最容易出现的故障：先把原因写清楚，而不是报 "No such file"
+                raise RuntimeError(f"缺少作业入口文件：{cli_path}")
             command = [
-                sys.executable, "-u", str(project_root / "homework_cli.py"),
+                sys.executable, "-u", str(cli_path),
                 "-c", str(config_path), "--output", str(result_path), action,
             ] + list(extra_args)
             process = subprocess.run(

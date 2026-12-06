@@ -78,6 +78,11 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
 
 ### 并发与状态机
 
+- **与课程任务共用一把锁**：`webapp/db.active_profile_run(profile_id)` 同时查
+  `tasks`（课程任务，状态 `queued/running/stopping`）与 `homework_jobs`（作业任务，
+  状态 `queued/running`）。课程任务启动路径（`dashboard` / `scheduler`）与作业创建路径
+  都走它，因此**同一个配置档案同一时刻只能有 1 个活动运行体**，不会出现「一边学习一边答作业」。
+  作业侧另有一次插入后复核（`late_conflict`），把两个入口同时发起的窗口压到最小。
 - **并发靠数据库兜底**：`homework_jobs` 上有部分唯一索引
   `uq_homework_active(user_id) WHERE status IN ('queued','running')`，
   两个请求同时通过「先查再插」时，只有一个能插入成功，另一个收到 409。
@@ -89,7 +94,27 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
 - **启动失败也清理**：`Popen` 抛异常时同样删除工作目录里的 `config.ini`/`cookies.txt`，
   并把任务标记 `failed`，不留下明文凭据。
 
-## 5. 排障
+## 5. 图片题怎么处理（题干配图 / 图片选项）
+
+学习通的图片题有两种，处理规则不同：
+
+| 情况 | 解析结果 | 作答规则 |
+|---|---|---|
+| 题干配图（选项是文字） | 题干去掉图，仅记录 `images.stem = 1` | 照常按文字匹配、按文本书库查询 |
+| 选项是纯图片 | 选项记为 `[图片]` 占位（`images.options` 计数） | **只有题库给字母答案（A/AC）时才按位置落位**；文本答案一律视为未命中 |
+| 图 + 文混排选项 | 选项文本保留文字，另加 `[图片]` 标记 | 按文字部分匹配（比对前会摘掉标记），标记仅用于识别 |
+
+要点：
+
+- 题干里的 `<img src="...">` **不再写入**题目文本——否则题库查询串里会带一串 URL，
+  命中率与缓存键都会被害；
+- 两个以上选项都是图片时，任何图片都会归一成同一个占位串（相似度 100%），
+  所以**不做文本比对、直接判为未命中**，宁可少答也不乱选；
+- 汇总里会给出 `image_questions`（含图题数）、`image_options`（图片选项数）、
+  `image_skipped`（因图片无法比对而跳过的题数），日志同时打印跳过原因；
+- 图片内容本身不做 OCR（不在本功能范围），需要时请人工复核这些题。
+
+## 6. 排障
 
 | 现象 | 处理 |
 |---|---|
@@ -99,11 +124,14 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
 | 提交返回失败 | 日志里有 `msg`；常见「答案不能为空」「重复提交」「登录失效」 |
 | 想撤销误提交 | 本工具没有撤销能力，请到学习通网页端手动处理 |
 
-## 6. 打包 exe（Windows 单人助手）
+## 7. 打包（Windows exe / 网页发布包）
 
-`ChaoxingSolo.spec` 与 `build_windows.ps1` 已补 hidden-import（`homework_cli`、
-`api.homework`、`api.ocs_matcher`、`api.ocs_match`）并排除 matplotlib/numpy/scipy/pandas，
-避免被无关的重量级依赖带进来：
+**Windows exe**：`ChaoxingSolo.spec` 与 `build_windows.ps1` 已补 hidden-import
+（`homework_cli`、`api.homework`、`api.ocs_matcher`、`api.ocs_match`）。
+
+**网页发布包**：`scripts/package_web_release.py` 是白名单打包，`homework_cli.py`
+与 `docs/` 已加入；打包过程会断言 `homework_cli.py` 存在、`compileall` 覆盖它、
+并在解压目录实跑 `python homework_cli.py --help`，避免「文件漏打包 → 线上作业功能失效」。
 
 ```powershell
 python -m pip install pyinstaller
@@ -115,7 +143,7 @@ powershell -File .\build_windows.ps1        # 产出 dist\ChaoxingSolo.exe
 
 实测（PyInstaller 6.22.3）：`dist\ChaoxingSolo.exe` ≈ 49 MB，上述命令返回 exit 2 + 结构化 JSON。
 
-## 7. 本次接入的已知限制
+## 8. 本次接入的已知限制
 
 - 作业中心列表接口在各校部署上存在多个历史路径，实现按 **候选端点顺序尝试**
   （`getAllWork` → `stu-work` → `mooc2/work/list`），命中哪个会写日志。
