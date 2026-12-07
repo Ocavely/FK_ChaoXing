@@ -413,6 +413,87 @@ def check_image_handling(report):
         report.error("作业汇总未统计图片跳过情况")
 
 
+def check_reading_and_stop_and_desktop_lock(report):
+    """review 第三轮要求的三处修复（阅读题 / 停止占用 / 桌面端互斥）。"""
+    homework = read("api/homework.py") or ""
+    base = read("api/base.py") or ""
+    web = read("webapp/homework.py") or ""
+    runner = read("webapp/homework_runner.py") or ""
+    db_text = read("webapp/db.py") or ""
+    gui = read("solo_gui.py") or ""
+
+    # 1. 阅读题：展开子题再查题库、父题按 item_id 聚合、零答案不写草稿
+    if "expand_answerable_questions" in base and "expand_answerable_questions" in homework:
+        report.ok("阅读父题按小题展开（与章节测验共用 helper）")
+    else:
+        report.error("作业未与章节测验共用阅读小题展开")
+    if "match_reading_child_answer" in base and "match_reading_child_answer" in homework:
+        report.ok("阅读子题落位复用同一实现")
+    else:
+        report.error("阅读子题落位未复用")
+    for marker, label in (
+        ("query_failed", "查询失败时不写答卷"),
+        ("unsupported_question_types", "题组结构无法识别时拒绝作答"),
+        ("missing_reading", "阅读缺答时只保存不提交"),
+        ('if total and hit == 0 and not self.options.get("random_fill")', "零命中不写空草稿"),
+    ):
+        if marker in homework:
+            report.ok(label)
+        else:
+            report.error("缺少保护：" + label)
+    if "expand_answerable_questions" in base and "answerable = expand_answerable_questions" in base:
+        report.ok("章节测验同样使用该展开逻辑（共用）")
+    else:
+        report.warn("章节测验未使用共用展开逻辑")
+
+    # 2. 停止作业：stopping 保留占用 → 杀进程组 → 确认退出后才写终态
+    if "'queued', 'running', 'stopping'" in web or '"stopping"' in web:
+        report.ok("停止引入 stopping 中间态")
+    else:
+        report.error("停止没有 stopping 中间态（会提前释放占用）")
+    for marker, label in (
+        ("_terminate_process_group", "按进程组终止"),
+        ("_wait_for_exit", "等待子进程真正退出"),
+        ("SET status='stopping'", "先置 stopping 再杀进程"),
+        ("STOP_WAIT_SECONDS", "停止有等待上限"),
+    ):
+        if marker in web:
+            report.ok("停作业：" + label)
+        else:
+            report.error("停作业缺少：" + label)
+    if "AND status IN ('queued','running','stopping')" in web:
+        report.ok("唯一索引覆盖 stopping（停止期间仍占位）")
+    else:
+        report.error("唯一索引未覆盖 stopping")
+    if "'queued','running','stopping'" in db_text:
+        report.ok("共享锁把 stopping 视为活动")
+    else:
+        report.error("共享锁未把 stopping 视为活动")
+    if "killpg" in web or "taskkill" in web:
+        report.ok("终止覆盖整个进程树")
+    else:
+        report.warn("未确认进程树终止方式")
+    if "_install_stop_handler" in runner:
+        report.ok("runner 收到 SIGTERM 时连带终止 CLI")
+    else:
+        report.error("runner 未处理 SIGTERM，CLI 可能继续跑")
+
+    # 3. 桌面端：课程任务与作业答题共用运行位
+    for marker, label in (
+        ("def _claim_run", "运行位占位方法"),
+        ("def _release_run", "运行位释放方法"),
+        ("run_active", "运行位状态标记"),
+    ):
+        if marker in gui:
+            report.ok("桌面端：" + label)
+        else:
+            report.error("桌面端缺少：" + label)
+    if gui.count("_claim_run(") >= 3:
+        report.ok("课程启动与作业入口都先占位")
+    else:
+        report.error("桌面端占位调用不足（课程/作业未共用）")
+
+
 def main():
     parser = argparse.ArgumentParser(description="作业答题接入深度扫描")
     parser.add_argument("--strict", action="store_true", help="有警告也返回非 0")
@@ -441,6 +522,8 @@ def main():
     check_release_packaging(report)
     check_shared_profile_lock(report)
     check_image_handling(report)
+    print("== 8. 阅读题 / 停止占用 / 桌面端互斥 ==")
+    check_reading_and_stop_and_desktop_lock(report)
 
     code = report.render()
     if args.strict and report.warnings:

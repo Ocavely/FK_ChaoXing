@@ -106,6 +106,51 @@ def _build_reading_answer(children: list[dict]) -> str:
     return json.dumps([items], ensure_ascii=False, separators=(",", ":"))
 
 
+def match_reading_child_answer(question: dict, response, true_list=None, false_list=None) -> str:
+    """阅读子题落位（章节测验与作业链路共用）。
+
+    子题按 ``type`` 分派：填空按空数切分、单选/多选走整段选项匹配、判断走 true/false。
+    """
+    kind = question["type"]
+    if kind == "completion":
+        count = question["blank_count"]
+        blanks = split_completion_answer(response, expected_count=count)
+        return "\n".join(blanks) if len(blanks) == count else ""
+    if not isinstance(response, str) or not response.strip():
+        return ""
+    if kind in {"single", "multiple"}:
+        letters = match_multiple_answer(response, question["options"])
+        return letters if len(letters) >= (2 if kind == "multiple" else 1) and (
+            kind != "single" or len(letters) == 1
+        ) else ""
+    if kind == "judgement":
+        verdict = check_judgement(response, true_list or [], false_list or [])
+        return {0: "false", 1: "true"}.get(verdict, "")
+    return response.strip()
+
+
+def expand_answerable_questions(questions: list[dict]) -> list[dict]:
+    """把阅读父题展开成「可作答的小题」列表；普通题原样保留。
+
+    作业/测验链路都按这个列表查题库、算覆盖率；父题的答案在提交时按 ``item_id``
+    聚合（见 ``_build_reading_answer``）。
+    """
+    answerable: list[dict] = []
+    for question in questions:
+        if question.get("type") == "reading":
+            answerable.extend(question.get("children") or [])
+        else:
+            answerable.append(question)
+    return answerable
+
+
+def unsupported_question_types(questions: list[dict]) -> list[str]:
+    """返回无法安全作答的题型（阅读题组无法识别、嵌套题组、未知题型）。"""
+    unsupported = {"reading_unsupported", "grouped", "unknown"}
+    return [question["type"] for question in questions
+            if question.get("type") in unsupported]
+
+
 def build_work_submit_form(form_data: dict) -> dict:
     """构建 addStudentWorkNew 所需的提交表单。
 
@@ -1212,8 +1257,7 @@ class Chaoxing:
             logger.warning("平台返回的是阅读理解回顾页，没有可填写的答题表单，未请求题库或提交答案")
             return StudyResult.ERROR
 
-        unsupported_types = {"reading_unsupported", "grouped", "unknown"}
-        unsupported = [q["type"] for q in questions["questions"] if q["type"] in unsupported_types]
+        unsupported = unsupported_question_types(questions["questions"])
         if unsupported:
             logger.warning(
                 "本节测验含不支持的结构（无法识别的阅读题组 {}，其他嵌套题组 {}，未知题型 {}），"
@@ -1227,11 +1271,7 @@ class Chaoxing:
         _ORIGIN_HTML_CONTENT = final_resp.text  # 用于配合输出网页源码, 帮助修复#391错误
 
         # 搜题
-        answerable = [
-            item
-            for question in questions["questions"]
-            for item in (question["children"] if question["type"] == "reading" else [question])
-        ]
+        answerable = expand_answerable_questions(questions["questions"])
         total_questions = len(answerable)
         found_answers = 0
         missing_reading = False
@@ -1362,22 +1402,11 @@ class Chaoxing:
         return StudyResult.ERROR if missing_reading and not save_requested else StudyResult.SUCCESS
 
     def _match_reading_answer(self, question: dict, response) -> str:
-        kind = question["type"]
-        if kind == "completion":
-            count = question["blank_count"]
-            blanks = split_completion_answer(response, expected_count=count)
-            return "\n".join(blanks) if len(blanks) == count else ""
-        if not isinstance(response, str) or not response.strip():
-            return ""
-        if kind in {"single", "multiple"}:
-            letters = match_multiple_answer(response, question["options"])
-            return letters if len(letters) >= (2 if kind == "multiple" else 1) and (
-                kind != "single" or len(letters) == 1
-            ) else ""
-        if kind == "judgement":
-            verdict = check_judgement(response, self.tiku.true_list, self.tiku.false_list)
-            return {0: "false", 1: "true"}.get(verdict, "")
-        return response.strip()
+        return match_reading_child_answer(
+            question, response,
+            getattr(self.tiku, "true_list", []) if self.tiku is not None else [],
+            getattr(self.tiku, "false_list", []) if self.tiku is not None else [],
+        )
 
     def study_read(self, _course, _job, _job_info) -> StudyResult:
         """

@@ -210,8 +210,20 @@ def action_answer(args) -> int:
             try:
                 questions = runner.client.fetch_detail(item)
                 hit, total = runner._fill_questions(questions)
-                entry.update(ok=True, total=total, hit=hit,
-                             cover_rate=(hit / total) if total else 0.0)
+                stats = getattr(runner, "last_stats", {}) or {}
+                entry.update(
+                    ok=not stats.get("unsupported") and not stats.get("query_failed"),
+                    total=total, hit=hit,
+                    cover_rate=(hit / total) if total else 0.0,
+                    reading_questions=stats.get("reading_questions", 0),
+                    missing_reading=stats.get("missing_reading", 0),
+                    image_questions=stats.get("image_questions", 0),
+                    image_skipped=stats.get("image_skipped", 0),
+                )
+                if stats.get("unsupported"):
+                    entry["error"] = "题目结构无法安全作答：" + ", ".join(stats["unsupported"])
+                elif stats.get("query_failed"):
+                    entry["error"] = "题库查询失败（未写入）"
             except Exception as exc:
                 entry["error"] = f"{type(exc).__name__}: {exc}"
             report["results"].append(entry)

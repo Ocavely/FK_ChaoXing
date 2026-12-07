@@ -83,8 +83,15 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
   状态 `queued/running`）。课程任务启动路径（`dashboard` / `scheduler`）与作业创建路径
   都走它，因此**同一个配置档案同一时刻只能有 1 个活动运行体**，不会出现「一边学习一边答作业」。
   作业侧另有一次插入后复核（`late_conflict`），把两个入口同时发起的窗口压到最小。
+- **停止期间仍占位**：`POST /homework/jobs/<id>/stop` 先把状态置为 `stopping`（继续占用配置档案），
+  再按**进程组**终止（POSIX `killpg` / Windows `taskkill /T /F`），并等待进程真正退出
+  （`STOP_WAIT_SECONDS`，默认 10s）。确认退出后才写 `stopped` 并清理临时文件；
+  未退出就返回 `202 {status: "stopping"}`，配置保持占用，课程任务无法抢同一个账号。
+  超时仍卡在 `stopping` 的任务会由回收器（30 分钟、进程已不在）转成 `stopped`。
+- **桌面端同一把锁**：`solo_gui` 用 `run_owner`/`run_active` 在**起线程之前**占位，
+  课程任务与作业答题双向拦截，重复点击、启动失败都会正确归还。
 - **并发靠数据库兜底**：`homework_jobs` 上有部分唯一索引
-  `uq_homework_active(user_id) WHERE status IN ('queued','running')`，
+  `uq_homework_active(user_id) WHERE status IN ('queued','running','stopping')`，
   两个请求同时通过「先查再插」时，只有一个能插入成功，另一个收到 409。
 - **终态不可回退**：`queued → running` 用条件更新（`WHERE status='queued'`），
   runner 抢先写回 `success/failed` 后不会被覆盖回 `running`。
@@ -94,7 +101,29 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
 - **启动失败也清理**：`Popen` 抛异常时同样删除工作目录里的 `config.ini`/`cookies.txt`，
   并把任务标记 `failed`，不留下明文凭据。
 
-## 5. 图片题怎么处理（题干配图 / 图片选项）
+## 5. 阅读理解题怎么处理
+
+作业里可能夹着阅读理解：父题只有一段材料和若干小题，**没有 title**。直接把父题丢给
+`query_all()` 会 `KeyError: 'title'`，整批答案被清空，还会用空答案写一次「仅保存」。
+现在的处理与章节测验（`Chaoxing.study_work`）共用同一套函数：
+
+| 环节 | 实现 |
+|---|---|
+| 展开小题 | `api.base.expand_answerable_questions()`（父题的 `children` 提成可作答列表） |
+| 查题库 | 只查小题；小题 `title` 已带「阅读材料 + 小题题干」上下文 |
+| 落位 | `api.base.match_reading_child_answer()`（单选/多选/判断/填空分别处理） |
+| 覆盖率 | 按**小题**计数（父题本身不计分） |
+| 提交 | `build_work_submit_form` → `_build_reading_answer` 按 `item_id` 聚合成父题答案 JSON |
+
+安全约束：
+
+- 题库查询异常 → **不写答卷**（避免空草稿覆盖平台记录），任务标失败并给出原因；
+- 可作答题目零命中 → 同样不写；
+- 阅读小题有缺答 → 强制「仅保存」，**不会自动正式提交**；
+- 平台返回「阅读回顾页」或含无法识别的题组（`reading_unsupported` / `grouped` / `unknown`）
+  → 直接拒绝作答并说明原因。
+
+## 6. 图片题怎么处理（题干配图 / 图片选项）
 
 学习通的图片题有两种，处理规则不同：
 
@@ -114,7 +143,7 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
   `image_skipped`（因图片无法比对而跳过的题数），日志同时打印跳过原因；
 - 图片内容本身不做 OCR（不在本功能范围），需要时请人工复核这些题。
 
-## 6. 排障
+## 7. 排障
 
 | 现象 | 处理 |
 |---|---|
@@ -124,7 +153,7 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
 | 提交返回失败 | 日志里有 `msg`；常见「答案不能为空」「重复提交」「登录失效」 |
 | 想撤销误提交 | 本工具没有撤销能力，请到学习通网页端手动处理 |
 
-## 7. 打包（Windows exe / 网页发布包）
+## 8. 打包（Windows exe / 网页发布包）
 
 **Windows exe**：`ChaoxingSolo.spec` 与 `build_windows.ps1` 已补 hidden-import
 （`homework_cli`、`api.homework`、`api.ocs_matcher`、`api.ocs_match`）。
@@ -143,7 +172,7 @@ powershell -File .\build_windows.ps1        # 产出 dist\ChaoxingSolo.exe
 
 实测（PyInstaller 6.22.3）：`dist\ChaoxingSolo.exe` ≈ 49 MB，上述命令返回 exit 2 + 结构化 JSON。
 
-## 8. 本次接入的已知限制
+## 9. 本次接入的已知限制
 
 - 作业中心列表接口在各校部署上存在多个历史路径，实现按 **候选端点顺序尝试**
   （`getAllWork` → `stu-work` → `mooc2/work/list`），命中哪个会写日志。

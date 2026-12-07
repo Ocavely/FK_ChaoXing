@@ -28,7 +28,12 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from api.decode import decode_questions_info
-from api.ocs_matcher import apply_answers, count_image_options
+from api.ocs_matcher import count_image_options, match_answer
+from api.base import (
+    expand_answerable_questions,
+    match_reading_child_answer,
+    unsupported_question_types,
+)
 
 __all__ = [
     "HomeworkItem",
@@ -587,65 +592,107 @@ class HomeworkRunner:
 
     # ---- 内部 ----
     def _fill_questions(self, questions: Dict[str, Any]) -> Tuple[int, int]:
-        """题库作答 + OCS 落位，返回 (命中题数, 总题数)。
+        """题库作答 + 落位，返回 (命中数, 可作答总数)。
 
-        图片题统计写进 ``self.last_stats``：选项是图片时文本无法比对，
-        只有题库给字母答案才能落位；其余情况按未命中计入覆盖率。
+        与 ``Chaoxing.study_work()`` 共用三件事：``expand_answerable_questions``
+        展开阅读子题、``match_reading_child_answer`` 落位子题、提交时由
+        ``build_work_submit_form`` → ``_build_reading_answer`` 按 ``item_id`` 聚合父题。
+        覆盖率按**小题**计算（阅读父题本身不计分）。
+
+        统计写进 ``self.last_stats``；``query_failed`` / ``unsupported`` / ``missing_reading``
+        由 ``answer_one`` 决定「是否写入答卷」「是否允许正式提交」。
         """
         items = questions.get("questions") or []
-        total = len(items)
-        stats = {"image_questions": 0, "image_options": 0, "image_skipped": 0}
+        stats: Dict[str, Any] = {
+            "image_questions": 0, "image_options": 0, "image_skipped": 0,
+            "reading_questions": 0, "reading_children": 0, "missing_reading": 0,
+            "query_failed": False, "unsupported": [],
+        }
+        self.last_stats = stats
+
+        if questions.get("read_only_review"):
+            stats["unsupported"] = ["read_only_review"]
+            return 0, 0
+
+        unsupported = unsupported_question_types(items)
+        if unsupported:
+            stats["unsupported"] = sorted(set(unsupported))
+            logger.warning(f"作业含不支持的题目结构 {stats['unsupported']}，未作答")
+            return 0, 0
+
         for question in items:
+            if question.get("type") == "reading":
+                stats["reading_questions"] += 1
+                stats["reading_children"] += len(question.get("children") or [])
+
+        # 阅读父题只有 children、没有 title，必须展开成小题再查题库
+        answerable = expand_answerable_questions(items)
+        total = len(answerable)
+
+        for question in answerable:
             images = question.get("images") or {}
             stem_images = int(images.get("stem") or 0)
             option_images = int(images.get("options") or 0)
             if not option_images:
-                # 没有 decode 元数据（老解析路径/测试数据）时按占位标记兜底
+                # 阅读子题没有 decode 的 images 元数据，用占位标记兜底
                 option_images = count_image_options(question.get("options"))
             if stem_images or option_images:
                 stats["image_questions"] += 1
             stats["image_options"] += option_images
-        self.last_stats = stats
+
         if total == 0:
             return 0, 0
 
         raw_answers: List[Any] = [None] * total
         if self.tiku is not None and not getattr(self.tiku, "DISABLE", False):
             try:
-                raw_answers = self.tiku.query_all(items)
+                raw_answers = self.tiku.query_all(answerable)
             except Exception as exc:
-                logger.warning(f"题库查询失败，按空答案处理：{type(exc).__name__}")
-                raw_answers = [None] * total
+                # 查询异常时不写空答卷（避免用空答案覆盖平台草稿）
+                stats["query_failed"] = True
+                logger.warning(f"题库查询失败，本次不写入答卷：{type(exc).__name__}: {exc}")
+                return 0, total
         if not isinstance(raw_answers, list) or len(raw_answers) != total:
             raw_answers = list(raw_answers or []) + [None] * total
             raw_answers = raw_answers[:total]
 
-        hit, answers = apply_answers(items, raw_answers)
-
-        for question, answer in zip(items, answers):
+        true_list = getattr(self.tiku, "true_list", []) if self.tiku is not None else []
+        false_list = getattr(self.tiku, "false_list", []) if self.tiku is not None else []
+        hit = 0
+        for question, response in zip(answerable, raw_answers):
             qid = str(question.get("id", ""))
+            is_child = "item_id" in question
+            if is_child:
+                answer = match_reading_child_answer(question, response, true_list, false_list)
+            else:
+                answer = match_answer(question.get("type", ""), question.get("options", ""), response)
+
             if answer:
+                hit += 1
                 question["answerField"][f"answer{qid}"] = answer
                 question[f"answerSource{qid}"] = "cover"
-            elif self.options.get("random_fill"):
+                continue
+
+            if self.options.get("random_fill") and not is_child:
                 from api.base import random_answer
 
-                fallback = random_answer(question.get("options", ""), question.get("type", ""))
-                question["answerField"][f"answer{qid}"] = fallback
+                question["answerField"][f"answer{qid}"] = random_answer(
+                    question.get("options", ""), question.get("type", "")
+                )
                 question[f"answerSource{qid}"] = "random"
-                logger.info(f"未命中，随机作答：{question.get('title', '')[:30]}")
-            else:
-                question["answerField"][f"answer{qid}"] = ""
-                question[f"answerSource{qid}"] = "empty"
-                if count_image_options(question.get("options")) >= 2:
-                    # 多图选项 + 题库只给了文本答案：无法确定是哪张图，如实计入未命中
-                    stats["image_skipped"] += 1
-                    logger.info(
-                        "含图片选项且题库未给出字母答案，跳过："
-                        f"{str(question.get('title', ''))[:30]}"
-                    )
+                logger.info(f"未命中，随机作答：{str(question.get('title', ''))[:30]}")
+                continue
 
-        self.last_stats = stats
+            question["answerField"][f"answer{qid}"] = ""
+            question[f"answerSource{qid}"] = "empty"
+            if is_child:
+                # 阅读子题缺答：整份作业只保存、不自动正式提交
+                stats["missing_reading"] += 1
+                logger.info(f"阅读小题未命中：{str(question.get('title', ''))[-30:]}")
+            elif count_image_options(question.get("options")) >= 2:
+                stats["image_skipped"] += 1
+                logger.info(f"含图片选项且题库未给出字母答案，跳过：{str(question.get('title', ''))[:30]}")
+
         return hit, total
 
     def answer_one(self, item: HomeworkItem, submit: Optional[bool] = None) -> Dict[str, Any]:
@@ -672,18 +719,43 @@ class HomeworkRunner:
             return result
 
         hit, total = self._fill_questions(questions)
-        cover_rate = (hit / total) if total else 0.0
+        stats = getattr(self, "last_stats", {}) or {}
+        result.update(total=total, hit=hit,
+                      image_questions=stats.get("image_questions", 0),
+                      image_options=stats.get("image_options", 0),
+                      image_skipped=stats.get("image_skipped", 0),
+                      reading_questions=stats.get("reading_questions", 0),
+                      reading_children=stats.get("reading_children", 0),
+                      missing_reading=stats.get("missing_reading", 0))
+
+        # 以下三种情况一律**不写答卷**：平台只给回顾页、题组结构无法识别、题库查询失败
+        if stats.get("unsupported"):
+            result["error"] = (
+                "题目结构无法安全作答（" + ", ".join(stats["unsupported"]) + "），未写入答卷"
+            )
+            return result
+        if stats.get("query_failed"):
+            result["error"] = "题库查询失败，未写入答卷（避免空草稿覆盖平台记录）"
+            return result
+        if total and hit == 0 and not self.options.get("random_fill"):
+            result["error"] = "题库没有命中任何题目，未写入答卷（避免空草稿覆盖平台记录）"
+            return result
+        if total == 0:
+            result["error"] = "该作业没有可作答的题目"
+            return result
+
+        cover_rate = hit / total
         allow_submit = self.options["submit"] if submit is None else bool(submit)
+        if stats.get("missing_reading"):
+            # 阅读题有缺答时不自动正式提交，只保存进度
+            allow_submit = False
+            logger.info("部分阅读理解小题没有匹配到答案，本次只保存不提交")
         py_flag = HomeworkPlanner.decide_py_flag(
             cover_rate, float(self.options["cover_rate"]), allow_submit
         )
         questions["pyFlag"] = py_flag
 
-        stats = getattr(self, "last_stats", {}) or {}
-        result.update(total=total, hit=hit, cover_rate=cover_rate, py_flag=py_flag,
-                      image_questions=stats.get("image_questions", 0),
-                      image_options=stats.get("image_options", 0),
-                      image_skipped=stats.get("image_skipped", 0))
+        result.update(cover_rate=cover_rate, py_flag=py_flag)
         logger.info(
             f"作业[{item.title or item.work_id}] 覆盖率 {cover_rate * 100:.0f}%"
             f"（{hit}/{total}），模式={'提交' if py_flag == '' else '仅保存'}"
@@ -716,13 +788,17 @@ class HomeworkRunner:
             "image_questions": 0,
             "image_options": 0,
             "image_skipped": 0,
+            "reading_questions": 0,
+            "reading_children": 0,
+            "missing_reading": 0,
             "results": [],
             "error": "",
         }
         for index, (_course, item) in enumerate(selected):
             outcome = self.answer_one(item, submit=submit)
             summary["results"].append(outcome)
-            for key in ("image_questions", "image_options", "image_skipped"):
+            for key in ("image_questions", "image_options", "image_skipped",
+                        "reading_questions", "reading_children", "missing_reading"):
                 summary[key] += int(outcome.get(key) or 0)
             if outcome["ok"]:
                 summary["succeeded"] += 1

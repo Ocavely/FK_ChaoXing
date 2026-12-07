@@ -25,6 +25,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from flask import (
@@ -44,12 +45,15 @@ from .db import active_profile_run, execute, query_all, query_one, utcnow
 homework_bp = Blueprint("homework", __name__)
 
 VALID_ACTIONS = {"list", "answer"}
-ACTIVE_STATUSES = ("queued", "running")
+# 活动状态：stopping 表示「已请求停止但子进程尚未确认退出」，此时仍占用配置
+ACTIVE_STATUSES = ("queued", "running", "stopping")
 LOG_TAIL_LIMIT = 200_000
 # loguru 的 ANSI 颜色码（\x1b[32m 等），落库/返回给页面之前必须剥掉
 _ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# 僵尸任务回收阈值：超过该分钟数仍处于 queued/running，视为进程已死
+# 僵尸任务回收阈值：超过该分钟数仍处于 queued/running/stopping，视为进程已死
 STALE_JOB_MINUTES = 30
+# 停止时等待子进程退出的上限（秒）：确认退出后才写终态并释放占用
+STOP_WAIT_SECONDS = 10.0
 
 _SCHEMA_STATEMENTS = [
     """
@@ -76,8 +80,10 @@ _SCHEMA_STATEMENTS = [
 # 部分唯一索引：同一用户同一时刻只允许一条活动任务（数据库层兜底并发）
 _UNIQUE_ACTIVE_INDEX = (
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_homework_active "
-    "ON homework_jobs(user_id) WHERE status IN ('queued','running')"
+    "ON homework_jobs(user_id) WHERE status IN ('queued','running','stopping')"
 )
+# 旧库索引只覆盖 queued/running，需要重建才能把 stopping 也纳入互斥
+_DROP_ACTIVE_INDEX = "DROP INDEX IF EXISTS uq_homework_active"
 
 
 def ensure_schema() -> None:
@@ -99,6 +105,8 @@ def ensure_schema() -> None:
 
     _normalize_duplicate_active_rows()
     try:
+        # 先删再建：老库的索引没有覆盖 stopping，不重建就无法保证停止期间仍占位
+        execute(_DROP_ACTIVE_INDEX)
         execute(_UNIQUE_ACTIVE_INDEX)
     except Exception as exc:  # noqa: BLE001 - 索引建不上也不能让页面 500
         current_app.logger.warning("homework 唯一索引创建失败：%s", exc)
@@ -108,21 +116,25 @@ def _normalize_duplicate_active_rows() -> None:
     """同一用户若有多条活动任务，只保留最新一条，其余标记失败。"""
     rows = query_all(
         "SELECT user_id, MAX(id) AS keep_id FROM homework_jobs"
-        " WHERE status IN ('queued','running') GROUP BY user_id"
+        " WHERE status IN ('queued','running','stopping') GROUP BY user_id"
     )
     for row in rows:
         execute(
             "UPDATE homework_jobs SET status='failed', error='历史遗留的重复活动任务，已自动回收',"
-            " finished_at=? WHERE user_id=? AND status IN ('queued','running') AND id<>?",
+            " finished_at=? WHERE user_id=? AND status IN ('queued','running','stopping') AND id<>?",
             (utcnow(), row["user_id"], row["keep_id"]),
         )
 
 
 def _reap_stale_jobs(user_id: int) -> None:
-    """回收僵尸任务：超时仍处于活动状态且进程已不在，标记失败。"""
+    """回收僵尸任务：超时仍处于活动状态且进程已不在，标记终态并释放占用。
+
+    - ``queued``/``running`` → ``failed``
+    - ``stopping``（停止请求已发出但进程迟迟不退出）→ ``stopped``
+    """
     rows = query_all(
-        "SELECT id, pid, created_at FROM homework_jobs"
-        " WHERE user_id=? AND status IN ('queued','running') ORDER BY id DESC",
+        "SELECT id, pid, status, created_at FROM homework_jobs"
+        " WHERE user_id=? AND status IN ('queued','running','stopping') ORDER BY id DESC",
         (user_id,),
     )
     for row in rows:
@@ -131,10 +143,12 @@ def _reap_stale_jobs(user_id: int) -> None:
             continue
         if _pid_alive(row["pid"]):
             continue
+        terminal = "stopped" if row["status"] == "stopping" else "failed"
+        error = ("已停止" if terminal == "stopped" else "任务超时未结束，已自动回收")
         execute(
-            "UPDATE homework_jobs SET status='failed', error='任务超时未结束，已自动回收',"
-            " finished_at=? WHERE id=? AND status IN ('queued','running')",
-            (utcnow(), row["id"]),
+            "UPDATE homework_jobs SET status=?, error=?, finished_at=?"
+            " WHERE id=? AND status IN ('queued','running','stopping')",
+            (terminal, error, utcnow(), row["id"]),
         )
         # 进程被硬杀/机器重启时 runner 的 finally 跑不到，这里补一次凭据清理
         work_dir = (Path(current_app.config["USER_DATA_DIR"]) / str(user_id)
@@ -182,7 +196,12 @@ def _pid_alive(pid) -> bool:
         return False
 
 
-def _terminate_pid(pid) -> None:
+def _terminate_process_group(pid) -> None:
+    """终止 runner 及其子进程（CLI）。
+
+    runner 用 ``start_new_session=True`` 启动，所以它就是进程组组长；
+    POSIX 上必须按**进程组**杀，否则只杀掉 runner、CLI 仍在跑并继续提交。
+    """
     if not _pid_alive(pid):
         return
     try:
@@ -195,11 +214,26 @@ def _terminate_pid(pid) -> None:
             capture_output=True, timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    else:
+        return
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except (OSError, AttributeError):
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+
+
+def _wait_for_exit(pid, timeout: float) -> bool:
+    """等待进程退出；超时仍未退出返回 False（调用方必须保留占用）。"""
+    if not _pid_alive(pid):
+        return True
+    deadline = time.monotonic() + max(timeout, 0)
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.2)
+    return not _pid_alive(pid)
 
 
 def _cleanup_work_dir(work_dir: Path) -> None:
@@ -513,17 +547,54 @@ def job_log(job_id: int):
 @homework_bp.post("/homework/jobs/<int:job_id>/stop")
 @login_required
 def stop_job(job_id: int):
+    """请求停止作业任务。
+
+    顺序很重要：先置 ``stopping``（继续占用配置档案）→ 杀**进程组** → 确认退出 →
+    才写 ``stopped`` 终态并清理临时文件。子进程未确认退出时保留占用，避免课程
+    任务立刻抢同一个账号。
+    """
     ensure_schema()
     job = _job_for_user(job_id)
     if job["status"] not in ACTIVE_STATUSES:
         return jsonify({"ok": False, "error": "任务已结束"}), 409
 
-    _terminate_pid(job["pid"])
+    if job["status"] != "stopping":
+        execute(
+            "UPDATE homework_jobs SET status='stopping' WHERE id=? AND status IN ('queued','running')",
+            (job_id,),
+        )
+        job = _job_for_user(job_id)
+
+    work_dir = Path(current_app.config["USER_DATA_DIR"]) / str(g.user["id"]) / f"homework-{job_id}"
+    pid = job["pid"]
+
+    if not _pid_alive(pid):
+        # 进程本来就不在（未启动/已自行退出）：直接进入终态
+        execute(
+            "UPDATE homework_jobs SET status='stopped', finished_at=?"
+            " WHERE id=? AND status='stopping'",
+            (utcnow(), job_id),
+        )
+        _cleanup_work_dir(work_dir)
+        return jsonify({"ok": True, "status": "stopped"})
+
+    _terminate_process_group(pid)
+    if not _wait_for_exit(pid, STOP_WAIT_SECONDS):
+        current_app.logger.warning(
+            "作业任务 %s 的进程 %s 在 %.0fs 内未退出，保持 stopping 占用",
+            job_id, pid, STOP_WAIT_SECONDS,
+        )
+        return jsonify({
+            "ok": True,
+            "status": "stopping",
+            "pending": True,
+            "message": "已发送停止信号，作业进程尚未退出；配置占用会保持到进程退出",
+        }), 202
+
     execute(
         "UPDATE homework_jobs SET status='stopped', finished_at=?"
-        " WHERE id=? AND status IN ('queued','running')",
+        " WHERE id=? AND status='stopping'",
         (utcnow(), job_id),
     )
-    work_dir = Path(current_app.config["USER_DATA_DIR"]) / str(g.user["id"]) / f"homework-{job_id}"
     _cleanup_work_dir(work_dir)
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "status": "stopped"})

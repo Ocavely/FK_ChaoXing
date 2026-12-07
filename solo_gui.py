@@ -128,6 +128,9 @@ class SoloWindow:
         self.course_process = None
         self.ai_process = None
         self.homework_process = None
+        # 运行位：None / "course" / "homework"，启动前就占位，避免线程未赋值时的空档
+        self.run_owner = None
+        self.run_active = False
         self.homework_items = []
         self.ai_check_pending = False
         self.task_log = None
@@ -427,9 +430,13 @@ class SoloWindow:
     def homework_refresh(self):
         if self.homework_process is not None:
             return
+        # 与课程任务共用运行位：先占位再起线程，线程里的 homework_process 挡不住空档
+        if not self._claim_run("homework"):
+            return
         try:
             self.save_config(show_message=False, validate_ai=False)
         except (OSError, ValueError) as exc:
+            self._release_run("homework")
             messagebox.showerror("保存失败", str(exc))
             return
         self._homework_busy(True, "正在登录并拉取作业…", "running")
@@ -456,13 +463,17 @@ class SoloWindow:
         if not selection:
             messagebox.showinfo("未选择作业", "请先在作业列表中勾选要处理的作业。")
             return
+        if not self._claim_run("homework"):
+            return
         if mode == "submit" and not messagebox.askyesno(
             "确认提交", "确认把所选作业提交到学习通？提交后学生端会记录成绩。"
         ):
+            self._release_run("homework")
             return
         try:
             self.save_config(show_message=False, validate_ai=False)
         except (OSError, ValueError) as exc:
+            self._release_run("homework")
             messagebox.showerror("保存失败", str(exc))
             return
 
@@ -491,6 +502,9 @@ class SoloWindow:
         try:
             with self.worker_lock:
                 if self.closed.is_set():
+                    # 窗口已关闭：不启动子进程，但必须归还运行位
+                    self.run_owner = None
+                    self.run_active = False
                     return
                 process = subprocess.Popen(
                     command, cwd=self.app_dir, stdin=subprocess.DEVNULL,
@@ -522,6 +536,9 @@ class SoloWindow:
                 pass
 
     def _show_homework_result(self, kind, code, payload):
+        # 任务结束（成功/失败/启动失败）都从队列回到这里，统一归还运行位
+        self.homework_process = None
+        self._release_run("homework")
         payload = payload or {}
         ok = bool(payload.get("ok"))
         error = payload.get("error") or ""
@@ -1261,10 +1278,38 @@ class SoloWindow:
 
     # ---------- 任务执行 ----------
 
+    RUN_OWNER_LABELS = {"course": "课程任务", "homework": "作业答题"}
+
+    def _claim_run(self, owner: str) -> bool:
+        """启动前先占位：进程句柄要等线程里才赋值，靠它判断会留出启动空档。
+
+        课程任务与作业答题共用一个运行位；同一侧快速重复点击也会被挡下。
+        """
+        if self.run_active:
+            other = self.RUN_OWNER_LABELS.get(self.run_owner, self.run_owner)
+            if other == self.RUN_OWNER_LABELS.get(owner):
+                messagebox.showinfo("正在运行", f"{other}正在进行中，请等待本次结束。")
+            else:
+                messagebox.showinfo(
+                    "已有任务在运行",
+                    f"当前正在运行{other}，请等待它结束或在对应页面停止后再试。",
+                )
+            return False
+        self.run_owner = owner
+        self.run_active = True
+        return True
+
+    def _release_run(self, owner: str) -> None:
+        if self.run_owner == owner:
+            self.run_owner = None
+            self.run_active = False
+
     def start_task(self):
         if self.ai_check_pending or self.course_process is not None:
             return False
         if self.process and self.process.poll() is None:
+            return False
+        if not self._claim_run("course"):
             return False
         try:
             if not self.values["course_list"].get().strip():
@@ -1288,6 +1333,7 @@ class SoloWindow:
                 "本次任务会把已看完的音视频从 0 秒重新播放，normal 续播不生效。\n\n"
                 "如只想续播未完成视频，请取消勾选。是否继续启动？",
             ):
+                self._release_run("course")
                 return False
             self.save_config(show_message=False)
             command = worker_command("--solo-worker", self.config_path)
@@ -1307,6 +1353,8 @@ class SoloWindow:
             self._close_task_log()
             self._append_log(f"启动失败：{exc}")
             messagebox.showerror("无法启动任务", str(exc))
+            # 启动失败必须归还运行位，否则作业答题会被永久挡住
+            self._release_run("course")
             return False
 
         self.stop_requested = False
@@ -1345,6 +1393,8 @@ class SoloWindow:
             terminate_worker(self.process)
             self._finish_task(self.process.returncode, "stopped")
         self.closed.set()
+        self.run_owner = None
+        self.run_active = False
         with self.worker_lock:
             terminate_worker(self.course_process)
             terminate_worker(self.ai_process)
@@ -1434,6 +1484,7 @@ class SoloWindow:
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
             self.process = None
+            self._release_run("course")
             self.fetch_courses_button.configure(state="normal")
             self.check_ai_button.configure(state="normal")
             self._finish_task(code, status)

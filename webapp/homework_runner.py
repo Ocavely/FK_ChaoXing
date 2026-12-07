@@ -11,6 +11,7 @@
 """
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -59,6 +60,43 @@ def _read_result(result_path: Path) -> str:
         return result_path.read_text(encoding="utf-8")
     except OSError:
         return ""
+
+
+def _job_status(db_path, job_id) -> str:
+    try:
+        with sqlite3.connect(db_path, timeout=10) as db:
+            row = db.execute("SELECT status FROM homework_jobs WHERE id=?", (job_id,)).fetchone()
+        return str(row[0]) if row else ""
+    except sqlite3.Error:
+        return ""
+
+
+# 供 SIGTERM 处理器使用：收到停止请求时要连带杀掉正在跑的 CLI 子进程，
+# 否则外层 runner 退出、CLI 继续提交，Web 侧就会误以为配置已空闲。
+_CURRENT_CHILD = {"process": None}
+
+
+def _install_stop_handler() -> None:
+    def handler(_signum, _frame):
+        process = _CURRENT_CHILD.get("process")
+        if process is not None:
+            try:
+                process.terminate()
+                process.wait(timeout=5)
+            except Exception:  # noqa: BLE001 - 尽力清理，不让停止流程卡住
+                try:
+                    process.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+        os._exit(143)
+
+    for name in ("SIGTERM", "SIGINT"):
+        signal_id = getattr(signal, name, None)
+        if signal_id is not None:
+            try:
+                signal.signal(signal_id, handler)
+            except (ValueError, OSError):  # 非主线程/不支持时忽略
+                pass
 
 
 def _shape(payload: dict) -> dict:
@@ -111,6 +149,8 @@ def main():
     config_path = work_dir / "config.ini"
     exit_code = 1
     error_text = ""
+    # Web 侧 stop_job 会给本进程发 SIGTERM；必须连带终止 CLI 子进程
+    _install_stop_handler()
 
     try:
         with log_path.open("a", encoding="utf-8", buffering=1) as log:
@@ -123,7 +163,7 @@ def main():
                 sys.executable, "-u", str(cli_path),
                 "-c", str(config_path), "--output", str(result_path), action,
             ] + list(extra_args)
-            process = subprocess.run(
+            process = subprocess.Popen(
                 command,
                 cwd=work_dir,
                 stdin=subprocess.DEVNULL,
@@ -139,8 +179,14 @@ def main():
                     "XDG_CACHE_HOME": str(work_dir / ".cache"),
                 },
             )
-            exit_code = process.returncode
+            _CURRENT_CHILD["process"] = process
+            exit_code = process.wait()
+            _CURRENT_CHILD["process"] = None
             log.write(f"[{log_stamp()}] 作业任务 #{job_id} 结束（exit={exit_code}）\n")
+
+        # 已被 Web 侧标记为 stopping 的任务：终态由 stop_job 负责，这里不再覆盖
+        if _job_status(db_path, job_id) == "stopping":
+            return 0
 
         payload_text = _read_result(result_path)
         summary = _summarize(payload_text)

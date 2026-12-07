@@ -554,5 +554,118 @@ class HomeworkSharedLockTests(unittest.TestCase):
             )
 
 
+class HomeworkStopLockTests(unittest.TestCase):
+    """停止作业：子进程未确认退出前必须继续占用配置，不能提前放开。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.user_dir = root / "users"
+        self.app = create_app({
+            "TESTING": True, "SECRET_KEY": "s",
+            "DATA_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            "DATABASE": str(root / "test.db"), "USER_DATA_DIR": str(self.user_dir),
+        })
+        with self.app.app_context():
+            from webapp.homework import ensure_schema
+
+            ensure_schema()
+            execute("INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?)",
+                    ("carol", generate_password_hash("CarolPass123"), "user", utcnow()))
+            self.uid = query_one("SELECT id FROM users WHERE username='carol'")["id"]
+            cfg = {k: dict(v) for k, v in DEFAULT_CONFIG.items()}
+            cfg["common"].update({"username": "13800000000", "password": "x"})
+            save_config(self.uid, cfg)
+            self.pid = query_one("SELECT id FROM config_profiles WHERE user_id=?",
+                                 (self.uid,))["id"]
+        self.client = self.app.test_client()
+        self.client.get("/login")
+        with self.client.session_transaction() as session:
+            token = session["csrf_token"]
+        self.client.post("/login", data={"username": "carol", "password": "CarolPass123",
+                                        "csrf_token": token})
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _csrf(self):
+        self.client.get("/login")
+        with self.client.session_transaction() as session:
+            return session["csrf_token"]
+
+    def _create_job(self):
+        with patch("webapp.homework.subprocess.Popen"):
+            response = self.client.post("/homework/jobs", data={
+                "csrf_token": self._csrf(), "action": "list", "profile_id": str(self.pid),
+            })
+        self.assertEqual(response.status_code, 202)
+        job_id = response.get_json()["job_id"]
+        with self.app.app_context():
+            execute("UPDATE homework_jobs SET status='running', pid=4242 WHERE id=?", (job_id,))
+        return job_id
+
+    def test_stop_keeps_profile_busy_until_child_exits(self):
+        job_id = self._create_job()
+        with patch("webapp.homework._pid_alive", return_value=True), \
+                patch("webapp.homework._wait_for_exit", return_value=False), \
+                patch("webapp.homework._terminate_process_group") as terminate:
+            response = self.client.post(f"/homework/jobs/{job_id}/stop",
+                                        data={"csrf_token": self._csrf()})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.get_json()["status"], "stopping")
+        self.assertTrue(terminate.called, "必须尝试终止进程组")
+
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT status FROM homework_jobs WHERE id=?", (job_id,))["status"],
+                "stopping",
+            )
+            from webapp.db import active_profile_task
+
+            busy = active_profile_task(None, self.pid)
+        self.assertIsNotNone(busy, "停止未完成时必须继续占用配置")
+        self.assertEqual(busy["kind"], "homework")
+
+        # 同配置不能开新作业任务
+        with patch("webapp.homework.subprocess.Popen"):
+            again = self.client.post("/homework/jobs", data={
+                "csrf_token": self._csrf(), "action": "list", "profile_id": str(self.pid),
+            })
+        self.assertEqual(again.status_code, 409)
+
+    def test_stop_finalizes_after_child_exit_and_cleans_files(self):
+        job_id = self._create_job()
+        work_dir = Path(self.user_dir) / str(self.uid) / f"homework-{job_id}"
+        (work_dir / "config.ini").write_text("[common]\npassword=x\n", encoding="utf-8")
+        (work_dir / "cookies.txt").write_text("PHPSESSID=1", encoding="utf-8")
+
+        with patch("webapp.homework._pid_alive", return_value=True), \
+                patch("webapp.homework._wait_for_exit", return_value=True), \
+                patch("webapp.homework._terminate_process_group"):
+            response = self.client.post(f"/homework/jobs/{job_id}/stop",
+                                        data={"csrf_token": self._csrf()})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["status"], "stopped")
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT status FROM homework_jobs WHERE id=?", (job_id,))["status"],
+                "stopped",
+            )
+        self.assertFalse((work_dir / "config.ini").exists())
+        self.assertFalse((work_dir / "cookies.txt").exists())
+
+    def test_stale_stopping_job_is_reaped_to_stopped(self):
+        job_id = self._create_job()
+        with self.app.app_context():
+            execute("UPDATE homework_jobs SET status='stopping', pid=NULL, created_at=?"
+                    " WHERE id=?", ("2020-01-01T00:00:00+00:00", job_id))
+        self.assertEqual(self.client.get("/homework").status_code, 200)
+        with self.app.app_context():
+            self.assertEqual(
+                query_one("SELECT status FROM homework_jobs WHERE id=?", (job_id,))["status"],
+                "stopped",
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

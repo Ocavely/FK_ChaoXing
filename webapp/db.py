@@ -235,7 +235,7 @@ def active_profile_run(db=None, profile_id=None):
     try:
         row = db.execute(
             "SELECT id,status FROM homework_jobs WHERE profile_id=? "
-            "AND status IN ('queued','running') ORDER BY id LIMIT 1",
+            "AND status IN ('queued','running','stopping') ORDER BY id LIMIT 1",
             (profile_id,),
         ).fetchone()
     except sqlite3.OperationalError:

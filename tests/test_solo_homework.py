@@ -104,12 +104,16 @@ class DesktopHomeworkTests(unittest.TestCase):
         self.app.homework_tree.insert("", "end", iid="2001", values=("c", "t", "—", "未交"))
         self.app.homework_tree.selection_set("2001")
         with patch("solo_gui.threading.Thread") as thread, \
+                patch("solo_gui.messagebox.showinfo"), \
                 patch.object(self.app, "save_config", return_value=None):
             self.app.homework_answer("dry")
             dry_command = thread.call_args.kwargs["args"][0]
         self.assertIn("--dry-run", dry_command)
 
+        # 模拟上一条任务结束（线程被 mock，需要手动归还运行位）
+        self.app._release_run("homework")
         with patch("solo_gui.threading.Thread") as thread, \
+                patch("solo_gui.messagebox.showinfo"), \
                 patch("solo_gui.messagebox.askyesno", return_value=True), \
                 patch.object(self.app, "save_config", return_value=None):
             self.app.homework_answer("submit")
@@ -213,6 +217,79 @@ class HomeworkConfigRoundTripTests(unittest.TestCase):
             flat = solo_config.to_flat(loaded)
             solo_config.save(path, flat, check=True, check_ai=False)
             self.assertIn("[homework]", path.read_text(encoding="utf-8"))
+
+
+class DesktopMutualExclusionTests(unittest.TestCase):
+    """课程任务与作业答题共用运行位：双向拦截、快速重复、失败后恢复。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="solo lock ")
+        self.config_path = Path(self.temp.name) / "config.ini"
+        shutil.copyfile(ROOT / "solo_config_template.ini", self.config_path)
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.temp.cleanup()
+            self.skipTest("桌面控件测试需要可用的图形环境")
+        self.root.withdraw()
+        self.app = SoloWindow(self.root, self.temp.name, self.config_path)
+
+    def tearDown(self):
+        try:
+            self.app.close()
+        finally:
+            self.temp.cleanup()
+
+    def test_homework_blocked_while_course_runs(self):
+        self.app.run_owner = "course"
+        self.app.run_active = True
+        with patch("solo_gui.threading.Thread") as thread, \
+                patch("solo_gui.messagebox.showinfo") as info:
+            self.app.homework_refresh()
+        thread.assert_not_called()
+        self.assertTrue(info.called)
+        self.assertEqual(self.app.run_owner, "course")
+
+    def test_course_blocked_while_homework_runs(self):
+        self.app.run_owner = "homework"
+        self.app.run_active = True
+        with patch("solo_gui.subprocess.Popen") as popen, \
+                patch("solo_gui.messagebox.showinfo") as info:
+            started = self.app.start_task()
+        self.assertFalse(started)
+        popen.assert_not_called()
+        self.assertTrue(info.called)
+        self.assertEqual(self.app.run_owner, "homework")
+
+    def test_rapid_repeat_homework_start_is_blocked(self):
+        self.app.homework_tree.insert("", "end", iid="4001", values=("c", "t", "—", "未交"))
+        self.app.homework_tree.selection_set("4001")
+        with patch("solo_gui.threading.Thread") as thread, \
+                patch("solo_gui.messagebox.showinfo") as info, \
+                patch.object(self.app, "save_config", return_value=None):
+            self.app.homework_answer("save")
+            self.assertEqual(thread.call_count, 1)
+            # 线程被 mock，运行位仍被占用 → 第二次点击必须被挡下
+            self.app.homework_answer("save")
+            self.assertEqual(thread.call_count, 1)
+        self.assertTrue(info.called)
+
+    def test_course_start_failure_releases_run_slot(self):
+        self.app.values["course_list"].set("")
+        with patch("solo_gui.messagebox.showerror"), \
+                patch("solo_gui.messagebox.showinfo"):
+            started = self.app.start_task()
+        self.assertFalse(started)
+        self.assertIsNone(self.app.run_owner)
+        self.assertFalse(self.app.run_active)
+
+    def test_homework_result_releases_run_slot(self):
+        self.app.run_owner = "homework"
+        self.app.run_active = True
+        self.app._show_homework_result("list", 0, {"ok": True, "items": []})
+        self.assertIsNone(self.app.run_owner)
+        self.assertFalse(self.app.run_active)
+        self.assertIsNone(self.app.homework_process)
 
 
 if __name__ == "__main__":
