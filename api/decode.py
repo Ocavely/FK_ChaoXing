@@ -558,6 +558,7 @@ def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
         "title": q_title,
         "options": q_options,
         "type": q_type,
+        **_image_question([("题目：", title_div)], options_list, font_decoder),
         "answerField": {
             f"answer{question_id}": "",
             f"answertype{question_id}": q_type_code,
@@ -571,9 +572,9 @@ def _process_reading_question(div_tag, question_id, type_code, font_decoder) -> 
     if type_code != "15" or not question_id or not wrapper or wrapper.get("data") != question_id:
         return unsupported
 
-    title = div_tag.select_one(".Zy_TItle")
-    passage = title.get_text(" ", strip=True) if title else ""
-    if not passage:
+    passage_tag = div_tag.select_one(".Zy_TItle")
+    passage = passage_tag.get_text(" ", strip=True) if passage_tag else ""
+    if not passage and not (passage_tag and passage_tag.find("img")):
         return unsupported
     if font_decoder:
         passage = font_decoder.decode(passage)
@@ -594,15 +595,17 @@ def _process_reading_question(div_tag, question_id, type_code, font_decoder) -> 
         seen_inputs.add(input_id)
 
         stem_text = stem.get_text(" ", strip=True)
-        if not stem_text:
+        if not stem_text and not stem.find("img"):
             return unsupported
         if font_decoder:
             stem_text = font_decoder.decode(stem_text)
         title = f"阅读材料：{passage}\n小题：{stem_text}"
         options = []
+        option_tags = []
         blank_count = 0
         if code in {"0", "1"}:
-            options = [_extract_choices(li, font_decoder) for li in control.find_all("li", recursive=False)]
+            option_tags = control.find_all("li", recursive=False)
+            options = [_extract_choices(li, font_decoder) for li in option_tags]
             if len(options) < 2 or any(not re.match(r"^[A-Z]", option) for option in options):
                 return unsupported
         elif code == "2":
@@ -621,6 +624,7 @@ def _process_reading_question(div_tag, question_id, type_code, font_decoder) -> 
             "title": title,
             "options": "\n".join(sorted(options)),
             "blank_count": blank_count,
+            **_image_question([("阅读材料：", passage_tag), ("\n小题：", stem)], option_tags, font_decoder),
             "answerField": {f"answer{input_id}": ""},
         })
 
@@ -651,6 +655,58 @@ def _get_question_type(type_code: str) -> str:
     code = type_code if re.fullmatch(r"[0-9]{1,6}", type_code) else "缺失或无效"
     logger.info("未知题型代码 -> {}", code)
     return "unknown"
+
+
+def _image_question(sections, options, font_decoder):
+    if not any(element and element.find("img") for element in
+               [*(element for _, element in sections), *options]):
+        return {}
+
+    parts = []
+    labels = []
+
+    def append_text(text):
+        if not text:
+            return
+        if parts and parts[-1][0] == "text":
+            parts[-1] = ("text", parts[-1][1] + text)
+        else:
+            parts.append(("text", text))
+
+    def append_element(element):
+        if element is None:
+            return
+        for node in element.descendants:
+            if isinstance(node, NavigableString):
+                if node.parent.name not in {"script", "style"}:
+                    text = str(node)
+                    append_text(font_decoder.decode(text) if font_decoder else text)
+            elif node.name == "img":
+                parts.append(("image", (node.get("data-original") or node.get("src") or "").strip()))
+            elif node.name in {"br", "p", "div"} and parts:
+                append_text("\n")
+
+    for prefix, element in sections:
+        append_text(prefix)
+        append_element(element)
+    for element in options:
+        choice = _extract_choices(element, font_decoder)
+        label = re.match(r"^\s*([A-Z])(?=$|[^A-Za-z])", choice)
+        if label:
+            labels.append(label[1])
+        append_text("\n")
+        visible = element.get_text(strip=True)
+        visible_label = re.match(r"^\s*([A-Z])(?=$|[^A-Za-z])", visible)
+        if label and (not visible_label or label[1] != visible_label[1]):
+            append_text(f"{label[1]}. ")
+        append_element(element)
+    if len(set(labels)) != len(options):
+        labels = []
+    return {
+        "content_parts": parts,
+        "image_choice_labels": labels,
+        "has_image_options": any(element.find("img") for element in options),
+    }
 
 
 def _extract_title(element, font_decoder=None) -> str:

@@ -46,6 +46,7 @@ BOOL_FIELDS = {
     ("common", "add_learning_count"),
     ("tiku", "check_llm_connection"),
     ("tiku", "submit"),
+    ("tiku", "ai_vision"),
 }
 
 NOTIFICATION_PROVIDERS = ("", "ServerChan", "Qmsg", "Bark", "Telegram")
@@ -73,6 +74,7 @@ COMMENTS = {
     ("tiku", "tokens"): "TikuYanxi / TikuLike 的 Token，多个用英文逗号分隔",
     ("tiku", "url"): "TikuAdapter 适配器地址",
     ("tiku", "endpoint"): "AI 基础地址，通常以 /v1 结尾",
+    ("tiku", "ai_vision"): "图片题使用视觉模型：依次检测 Responses、Chat Completions、Anthropic Messages",
     ("tiku", "min_interval_seconds"): "同一 AI 实例请求的最小间隔秒数，0 表示不限",
     ("tiku", "siliconflow_endpoint"): "硅基流动完整请求地址（含 /v1/chat/completions）",
     ("tiku", "true_list"): "判断题判为“正确”的答案词，英文逗号分隔",

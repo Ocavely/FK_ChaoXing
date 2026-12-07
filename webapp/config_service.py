@@ -14,7 +14,7 @@ DEFAULT_CONFIG = {
                "notopen_action": "retry", "retry_interval": 3.0,
                "add_learning_count": False, "target_count": 100},
     "tiku": {"provider": "", "check_llm_connection": False, "submit": False, "cover_rate": 0.9, "delay": 1.0,
-             "tokens": "", "url": "", "endpoint": "", "key": "", "model": "", "http_proxy": "",
+             "tokens": "", "url": "", "endpoint": "", "key": "", "model": "", "http_proxy": "", "ai_vision": False,
              "min_interval_seconds": 3, "likeapi_search": False, "likeapi_vision": True,
              "likeapi_model": "glm-4.5-air", "likeapi_retry": True, "likeapi_retry_times": 3,
              "go_authorization": "", "go_min_interval": 1.0, "go_retry_times": 3, "go_retry_backoff": 1.2,
@@ -28,12 +28,12 @@ SECRET_FIELDS = {("common", "password"), ("common", "cookies"), ("tiku", "tokens
                  ("tiku", "go_authorization"), ("tiku", "siliconflow_key"),
                  ("notification", "url"), ("notification", "tg_chat_id")}
 BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
-               ("tiku", "check_llm_connection"), ("tiku", "submit"),
+               ("tiku", "check_llm_connection"), ("tiku", "submit"), ("tiku", "ai_vision"),
                ("tiku", "likeapi_search"), ("tiku", "likeapi_vision"), ("tiku", "likeapi_retry")}
 INT_FIELDS = {("common", "jobs"), ("common", "target_count"), ("tiku", "min_interval_seconds"),
               ("tiku", "likeapi_retry_times"), ("tiku", "go_retry_times")}
 VISIBLE_BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
-                       ("tiku", "check_llm_connection"), ("tiku", "submit")}
+                       ("tiku", "check_llm_connection"), ("tiku", "submit"), ("tiku", "ai_vision")}
 
 
 def _normalize_config(config):

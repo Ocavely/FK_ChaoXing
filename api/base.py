@@ -19,8 +19,9 @@ from requests.adapters import HTTPAdapter
 from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from tqdm import tqdm
 
-from api.answer import Tiku, TikuManual
+from api.answer import AI, Tiku, TikuFallback, TikuManual
 from api.answer_check import check_judgement, cut
+from api.vision import choice_letters
 from api.cipher import AESCipher
 from api.config import GlobalConst as gc
 import os
@@ -1235,6 +1236,10 @@ class Chaoxing:
         total_questions = len(answerable)
         found_answers = 0
         missing_reading = False
+        missing_ai_or_image = False
+        uses_ai = isinstance(self.tiku, AI) or (
+            isinstance(self.tiku, TikuFallback) and any(isinstance(p, AI) for p in self.tiku.providers)
+        )
         query_delay = self.kwargs.get("query_delay", 0)
         answers = self.tiku.query_all(answerable, query_delay=query_delay)
 
@@ -1248,6 +1253,13 @@ class Chaoxing:
             answers = answers[:total_questions]
 
         for q, res in zip(answerable, answers):
+            if q.get("content_parts"):
+                answer = self._match_reading_answer(q, res)
+                q["answerField"][f"answer{q['id']}"] = answer
+                q[f"answerSource{q['id']}"] = "cover" if answer else "empty"
+                found_answers += bool(answer)
+                missing_ai_or_image |= not answer
+                continue
             if "item_id" in q:
                 answer = self._match_reading_answer(q, res)
                 q["answerField"][f"answer{q['id']}"] = answer
@@ -1255,13 +1267,17 @@ class Chaoxing:
                     found_answers += 1
                 else:
                     missing_reading = True
+                    missing_ai_or_image |= uses_ai
                 continue
             logger.debug(f"当前题目信息 -> {q}")
             answer = ""
             if not res:
-                # 随机答题
-                answer = random_answer(q["options"], q["type"])
-                q[f'answerSource{q["id"]}'] = "random"
+                if uses_ai:
+                    missing_ai_or_image = True
+                    q[f'answerSource{q["id"]}'] = "empty"
+                else:
+                    answer = random_answer(q["options"], q["type"])
+                    q[f'answerSource{q["id"]}'] = "random"
             else:
                 # 根据响应结果选择答案
                 if q["type"] == "multiple":
@@ -1289,9 +1305,13 @@ class Chaoxing:
                     answer = res
 
                 if not answer:  # 检查 answer 是否为空
-                    logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
-                    answer = random_answer(q["options"], q["type"])  # 如果为空，则随机选择答案
-                    q[f'answerSource{q["id"]}'] = "random"
+                    if uses_ai:
+                        missing_ai_or_image = True
+                        q[f'answerSource{q["id"]}'] = "empty"
+                    else:
+                        logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
+                        answer = random_answer(q["options"], q["type"])
+                        q[f'answerSource{q["id"]}'] = "random"
                 else:
                     logger.info(f"成功获取到答案：{answer}")
                     q[f'answerSource{q["id"]}'] = "cover"
@@ -1299,6 +1319,9 @@ class Chaoxing:
             # 填充答案
             q["answerField"][f'answer{q["id"]}'] = answer
             logger.info(f'{q["title"]} 填写答案为 {answer}')
+        if missing_ai_or_image and not found_answers:
+            logger.warning("AI 或图片题未取得有效答案，未保存或提交答案")
+            return StudyResult.ERROR
         cover_rate = (found_answers / total_questions) * 100
         logger.info(f"章节检测题库覆盖率： {cover_rate:.0f}%")
         # 提交模式  现在与题库绑定,留空直接提交, 1保存但不提交
@@ -1310,7 +1333,10 @@ class Chaoxing:
                     getattr(self.tiku, 'providers', [])))
         )
         save_requested = self.tiku.get_submit_params() == "1"
-        if missing_reading:
+        if missing_ai_or_image:
+            logger.info("部分 AI 或图片题未答，只保存答题进度")
+            questions["pyFlag"] = "1"
+        elif missing_reading:
             logger.info("部分阅读理解小题没有匹配到答案，只保存答题进度")
             questions["pyFlag"] = "1"
         elif save_requested:
@@ -1364,12 +1390,18 @@ class Chaoxing:
     def _match_reading_answer(self, question: dict, response) -> str:
         kind = question["type"]
         if kind == "completion":
-            count = question["blank_count"]
+            count = question.get("blank_count")
+            if count is None:
+                return response.strip() if isinstance(response, str) else ""
             blanks = split_completion_answer(response, expected_count=count)
             return "\n".join(blanks) if len(blanks) == count else ""
         if not isinstance(response, str) or not response.strip():
             return ""
         if kind in {"single", "multiple"}:
+            if question.get("content_parts"):
+                letters = choice_letters(question, response)
+                if letters or question.get("has_image_options"):
+                    return letters
             letters = match_multiple_answer(response, question["options"])
             return letters if len(letters) >= (2 if kind == "multiple" else 1) and (
                 kind != "single" or len(letters) == 1

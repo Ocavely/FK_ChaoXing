@@ -55,13 +55,14 @@ OPTION_HELP = {
     "retry_interval": "失败或未开放章节再次尝试前的等待秒数，可填小数且不能小于 0。",
     "add_learning_count": "主任务完成后，继续轮询访问章节以增加学习次数；会显著延长运行时间。",
     "target_count": "增加学习次数时的目标总次数，所有章节轮流访问，每访问一次计 1 次。",
-    "provider": "关闭：不调用题库；AI：兼容 Chat Completions 的接口；SiliconFlow：硅基流动；也可选第三方题库并逗号回退。",
+    "provider": "关闭：不调用题库；AI：自动检测 Responses、Chat Completions、Anthropic Messages；也可选择其他题库。",
     "tokens": "言溪题库或 LIKE 知识库的 Token，多个用英文逗号分隔；仅所选第三方题库使用。",
     "url": "TikuAdapter 适配器地址，例如本机或局域网中的 tikuAdapter 服务；仅适配器题库使用。",
-    "endpoint": "AI 基础地址，通常以 /v1 结尾，不要附加 /chat/completions。题目和选项会发送给你配置的服务。",
+    "endpoint": "填写 AI 基础地址，通常以 /v1 结尾。题目和选项会发送给你配置的服务。",
     "key": "AI 服务的 API Key；界面遮罩，但本机 config.ini 为明文。不要分享配置文件，调用可能产生费用。",
-    "model": "填写服务商提供的准确模型 ID，而非显示名称。需支持 Chat Completions 文本请求。",
+    "model": "填写服务商提供的准确模型 ID。开启图片识别时需选择支持视觉的模型。",
     "http_proxy": "可选 HTTP(S) 代理地址；留空不显式设置代理（仍可能使用系统环境代理）。仅对 AI 服务生效。",
+    "ai_vision": "仅 AI 服务。开启后将题目图片发送给配置的视觉模型，依次检测 Responses、Chat Completions、Anthropic Messages。",
     "siliconflow_endpoint": "硅基流动完整请求地址，需包含 /v1/chat/completions；支持填写自定义兼容端点。",
     "siliconflow_key": "硅基流动 API Key；界面遮罩，本机明文保存。请求会向所填地址发送题目和选项，可能产生费用。",
     "siliconflow_model": "填写硅基流动账号可用的准确模型 ID，例如服务商模型列表中的标识。",
@@ -417,6 +418,8 @@ class SoloWindow:
                     key,
                     show="•" if key in {"key", "siliconflow_key", "tokens"} else None,
                 )
+            if provider == "AI":
+                self._check(panel, "AI 图片识别", "ai_vision")
         options = self._panel(body, "答题与提交", tone="Peach")
         options.pack(fill="x", pady=(0, 14))
         self._check(options, "启动时检查 AI 连接", "check_llm_connection")
