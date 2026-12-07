@@ -804,7 +804,8 @@ class TikuLike(Tiku):
         q_info_map = {"single": "【单选题】", "multiple": "【多选题】", "completion": "【填空题】", "judgement": "【判断题】"}
         q_info_prefix = q_info_map.get(q_info['type'], "【其他类型题目】")
         options = ', '.join(q_info['options']) if isinstance(q_info['options'], list) else q_info['options']
-        question = f"{q_info_prefix}{q_info['title']}\n"
+        title = q_info.get("legacy_image_title", q_info["title"])
+        question = f"{q_info_prefix}{title}\n"
 
         if q_info['type'] in ['single', 'multiple']:
             question += f"选项为: {options}\n"
