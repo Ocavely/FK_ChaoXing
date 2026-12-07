@@ -73,28 +73,46 @@ def _job_status(db_path, job_id) -> str:
 
 # 供 SIGTERM 处理器使用：收到停止请求时要连带杀掉正在跑的 CLI 子进程，
 # 否则外层 runner 退出、CLI 继续提交，Web 侧就会误以为配置已空闲。
-_CURRENT_CHILD = {"process": None}
+_CURRENT_CHILD = {"process": None, "work_dir": None}
+
+
+def _cleanup_sensitive(work_dir) -> None:
+    """删除工作目录里的凭据与中间文件（SIGTERM 走 os._exit 时 finally 跑不到）。"""
+    if work_dir is None:
+        return
+    root = Path(work_dir)
+    for name in ("config.ini", "cookies.txt", "cache.json", "result.json"):
+        try:
+            (root / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _stop_handler(_signum, _frame):
+    """SIGTERM/SIGINT：先停 CLI 子进程，再删明文凭据，最后退出。
+
+    ``os._exit`` 会跳过 ``finally``，所以清理必须在这里显式做。
+    """
+    process = _CURRENT_CHILD.get("process")
+    if process is not None:
+        try:
+            process.terminate()
+            process.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - 尽力清理，不让停止流程卡住
+            try:
+                process.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    _cleanup_sensitive(_CURRENT_CHILD.get("work_dir"))
+    os._exit(143)
 
 
 def _install_stop_handler() -> None:
-    def handler(_signum, _frame):
-        process = _CURRENT_CHILD.get("process")
-        if process is not None:
-            try:
-                process.terminate()
-                process.wait(timeout=5)
-            except Exception:  # noqa: BLE001 - 尽力清理，不让停止流程卡住
-                try:
-                    process.kill()
-                except Exception:  # noqa: BLE001
-                    pass
-        os._exit(143)
-
     for name in ("SIGTERM", "SIGINT"):
         signal_id = getattr(signal, name, None)
         if signal_id is not None:
             try:
-                signal.signal(signal_id, handler)
+                signal.signal(signal_id, _stop_handler)
             except (ValueError, OSError):  # 非主线程/不支持时忽略
                 pass
 
@@ -149,7 +167,8 @@ def main():
     config_path = work_dir / "config.ini"
     exit_code = 1
     error_text = ""
-    # Web 侧 stop_job 会给本进程发 SIGTERM；必须连带终止 CLI 子进程
+    # Web 侧 stop_job 会给本进程发 SIGTERM；必须连带终止 CLI 子进程并清凭据
+    _CURRENT_CHILD["work_dir"] = work_dir
     _install_stop_handler()
 
     try:

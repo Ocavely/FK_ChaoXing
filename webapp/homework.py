@@ -52,8 +52,9 @@ LOG_TAIL_LIMIT = 200_000
 _ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # 僵尸任务回收阈值：超过该分钟数仍处于 queued/running/stopping，视为进程已死
 STALE_JOB_MINUTES = 30
-# 停止时等待子进程退出的上限（秒）：确认退出后才写终态并释放占用
-STOP_WAIT_SECONDS = 10.0
+# 停止时等待子进程退出的上限（秒）：确认退出后才写终态并释放占用。
+# 取值较小是为了不把 HTTP 请求拖太久：超时就返回 202，占用继续保持。
+STOP_WAIT_SECONDS = 3.0
 
 _SCHEMA_STATEMENTS = [
     """
@@ -224,16 +225,29 @@ def _terminate_process_group(pid) -> None:
             pass
 
 
+def _group_alive(pid) -> bool:
+    """POSIX 上判断整个进程组是否还有成员（覆盖 runner 的 CLI 孙进程）。"""
+    if os.name == "nt" or not pid:
+        return _pid_alive(pid)
+    try:
+        os.killpg(os.getpgid(int(pid)), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except (OSError, TypeError, ValueError):
+        return _pid_alive(pid)
+
+
 def _wait_for_exit(pid, timeout: float) -> bool:
-    """等待进程退出；超时仍未退出返回 False（调用方必须保留占用）。"""
-    if not _pid_alive(pid):
+    """等待进程（POSIX 上是整个进程组）退出；超时未退出返回 False（调用方保留占用）。"""
+    if not _group_alive(pid):
         return True
     deadline = time.monotonic() + max(timeout, 0)
     while time.monotonic() < deadline:
-        if not _pid_alive(pid):
+        if not _group_alive(pid):
             return True
         time.sleep(0.2)
-    return not _pid_alive(pid)
+    return not _group_alive(pid)
 
 
 def _cleanup_work_dir(work_dir: Path) -> None:

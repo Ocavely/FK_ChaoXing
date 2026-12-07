@@ -654,6 +654,30 @@ class HomeworkStopLockTests(unittest.TestCase):
         self.assertFalse((work_dir / "config.ini").exists())
         self.assertFalse((work_dir / "cookies.txt").exists())
 
+    def test_runner_stop_handler_cleans_credentials_before_exit(self):
+        """os._exit 跳过 finally：SIGTERM 处理器必须自己删明文凭据。"""
+        from webapp import homework_runner as runner_mod
+
+        work_dir = Path(self.user_dir) / str(self.uid) / "homework-77"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        (work_dir / "config.ini").write_text("[common]\npassword=SuperSecret\n", encoding="utf-8")
+        (work_dir / "cookies.txt").write_text("PHPSESSID=secret", encoding="utf-8")
+
+        runner_mod._CURRENT_CHILD["work_dir"] = work_dir
+        runner_mod._CURRENT_CHILD["process"] = None
+        with patch("webapp.homework_runner.os._exit") as exit_mock:
+            runner_mod._stop_handler(None, None)
+
+        exit_mock.assert_called_once()
+        self.assertFalse((work_dir / "config.ini").exists())
+        self.assertFalse((work_dir / "cookies.txt").exists())
+
+    def test_stop_wait_is_short_enough_for_http(self):
+        from webapp.homework import STOP_WAIT_SECONDS
+
+        self.assertLessEqual(STOP_WAIT_SECONDS, 5)
+        self.assertGreater(STOP_WAIT_SECONDS, 0)
+
     def test_stale_stopping_job_is_reaped_to_stopped(self):
         job_id = self._create_job()
         with self.app.app_context():

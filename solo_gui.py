@@ -523,10 +523,16 @@ class SoloWindow:
             if not isinstance(payload, dict):
                 payload = {}
             self.homework_results.put((kind, code, payload))
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
             if process is not None:
                 terminate_worker(process)
             self.homework_results.put((kind, 1, {"ok": False, "error": str(exc)}))
+        except Exception as exc:  # noqa: BLE001 - 任何异常都要把结果回传，否则运行位不归还
+            if process is not None:
+                terminate_worker(process)
+            self.homework_results.put(
+                (kind, 1, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            )
         finally:
             with self.worker_lock:
                 self.homework_process = None

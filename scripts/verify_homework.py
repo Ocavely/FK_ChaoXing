@@ -435,7 +435,8 @@ def check_reading_and_stop_and_desktop_lock(report):
         ("query_failed", "查询失败时不写答卷"),
         ("unsupported_question_types", "题组结构无法识别时拒绝作答"),
         ("missing_reading", "阅读缺答时只保存不提交"),
-        ('if total and hit == 0 and not self.options.get("random_fill")', "零命中不写空草稿"),
+        ('if total and not stats.get("filled")', "零命中/零有效作答不写空草稿"),
+        ('stats["filled"]', "统计有效作答数（含随机兜底）"),
     ):
         if marker in homework:
             report.ok(label)
@@ -477,6 +478,18 @@ def check_reading_and_stop_and_desktop_lock(report):
         report.ok("runner 收到 SIGTERM 时连带终止 CLI")
     else:
         report.error("runner 未处理 SIGTERM，CLI 可能继续跑")
+    if "_cleanup_sensitive" in runner and "_stop_handler" in runner:
+        report.ok("SIGTERM 处理器自己清理明文凭据（os._exit 跳过 finally）")
+    else:
+        report.error("SIGTERM 路径可能残留 config.ini/cookies.txt")
+    if "STOP_WAIT_SECONDS = 3" in web:
+        report.ok("停止等待上限收紧到 3s（不长时间阻塞 HTTP）")
+    else:
+        report.warn("停止等待上限偏大")
+    if "_group_alive" in web:
+        report.ok("等待退出时检查整个进程组（含 CLI 孙进程）")
+    else:
+        report.warn("等待退出只看 runner pid")
 
     # 3. 桌面端：课程任务与作业答题共用运行位
     for marker, label in (

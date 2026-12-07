@@ -606,7 +606,7 @@ class HomeworkRunner:
         stats: Dict[str, Any] = {
             "image_questions": 0, "image_options": 0, "image_skipped": 0,
             "reading_questions": 0, "reading_children": 0, "missing_reading": 0,
-            "query_failed": False, "unsupported": [],
+            "filled": 0, "query_failed": False, "unsupported": [],
         }
         self.last_stats = stats
 
@@ -669,6 +669,7 @@ class HomeworkRunner:
 
             if answer:
                 hit += 1
+                stats["filled"] += 1
                 question["answerField"][f"answer{qid}"] = answer
                 question[f"answerSource{qid}"] = "cover"
                 continue
@@ -676,10 +677,11 @@ class HomeworkRunner:
             if self.options.get("random_fill") and not is_child:
                 from api.base import random_answer
 
-                question["answerField"][f"answer{qid}"] = random_answer(
-                    question.get("options", ""), question.get("type", "")
-                )
+                filled = random_answer(question.get("options", ""), question.get("type", ""))
+                question["answerField"][f"answer{qid}"] = filled
                 question[f"answerSource{qid}"] = "random"
+                if filled:
+                    stats["filled"] += 1
                 logger.info(f"未命中，随机作答：{str(question.get('title', ''))[:30]}")
                 continue
 
@@ -737,7 +739,8 @@ class HomeworkRunner:
         if stats.get("query_failed"):
             result["error"] = "题库查询失败，未写入答卷（避免空草稿覆盖平台记录）"
             return result
-        if total and hit == 0 and not self.options.get("random_fill"):
+        if total and not stats.get("filled"):
+            # 一份答案都没填上（含 random_fill 对阅读小题不生效的情况）就不要写卷
             result["error"] = "题库没有命中任何题目，未写入答卷（避免空草稿覆盖平台记录）"
             return result
         if total == 0:

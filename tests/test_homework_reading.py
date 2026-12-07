@@ -168,6 +168,18 @@ class HomeworkReadingTests(unittest.TestCase):
         self.assertFalse(result["submitted"])
         self.assertEqual(result["missing_reading"], 1)
 
+    def test_random_fill_cannot_write_empty_reading_draft(self):
+        """random_fill 对阅读小题不生效：整份作业只有阅读小题时，全空也不能写卷。"""
+        # 去掉普通单选，只留阅读题组 → 可作答项全是阅读小题
+        detail = decode_questions_info(READING_HTML.replace(SINGLE, ""))
+        client = _FakeClient(detail)
+        runner = HomeworkRunner(tiku=_FakeTiku([None, None]), client=client,
+                                options={"submit": True, "delay": 0, "random_fill": True})
+        result = runner.answer_one(_Item(), submit=True)
+        self.assertFalse(result["ok"])
+        self.assertIn("没有命中", result["error"])
+        self.assertEqual(client.submitted, [])
+
     def test_read_only_review_is_not_answered(self):
         detail = {"questions": [], "read_only_review": True}
         client = _FakeClient(detail)
