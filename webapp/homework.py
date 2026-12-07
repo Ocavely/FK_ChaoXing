@@ -266,9 +266,10 @@ def _job_for_user(job_id: int):
 
 
 def _active_job(user_id: int):
+    """该用户当前的活动作业任务（stopping 也算活动：停止未完成前不能开新任务）。"""
     return query_one(
-        "SELECT id FROM homework_jobs WHERE user_id=? AND status IN ('queued','running')"
-        " ORDER BY id DESC LIMIT 1",
+        "SELECT id, status FROM homework_jobs WHERE user_id=?"
+        " AND status IN ('queued','running','stopping') ORDER BY id DESC LIMIT 1",
         (user_id,),
     )
 
