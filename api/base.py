@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import functools
+import json
 import random
 import secrets
 import re
@@ -8,6 +9,7 @@ import time
 from difflib import SequenceMatcher
 from enum import Enum, IntEnum
 from hashlib import md5
+from html import escape
 from typing import Self, Optional, Literal
 
 import requests
@@ -18,7 +20,7 @@ from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from tqdm import tqdm
 
 from api.answer import Tiku, TikuManual
-from api.answer_check import cut
+from api.answer_check import check_judgement, cut
 from api.cipher import AESCipher
 from api.config import GlobalConst as gc
 import os
@@ -79,6 +81,31 @@ def _positive_int(value, default: int = 0) -> int:
     return parsed if parsed > 0 else default
 
 
+def _build_reading_answer(children: list[dict]) -> str:
+    def editor_html(text):
+        return "<p>" + escape(text).replace("\n", "<br>") + "</p>" if text else ""
+
+    # The parent answer contains an object keyed by itemId, not by the DOM control id.
+    items = {}
+    for child in children:
+        answer_key = f"answer{child['id']}"
+        answer = child["answerField"][answer_key]
+        code = child["type_code"]
+        if code == "2":
+            count = child["blank_count"]
+            blanks = split_completion_answer(answer, expected_count=count)
+            answer = [
+                {"content": editor_html(blanks[i]) if i < len(blanks) else "", "name": str(i + 1)}
+                for i in range(count)
+            ]
+        elif code == "3" and answer:
+            answer = answer == "true"
+        elif code == "4":
+            answer = editor_html(answer)
+        items[child["item_id"]] = {"type": int(code), "answer": answer}
+    return json.dumps([items], ensure_ascii=False, separators=(",", ":"))
+
+
 def build_work_submit_form(form_data: dict) -> dict:
     """构建 addStudentWorkNew 所需的提交表单。
 
@@ -104,6 +131,9 @@ def build_work_submit_form(form_data: dict) -> dict:
             answer = ""
 
         payload[answer_type_key] = answer_type
+        if question.get("type") == "reading":
+            payload[answer_key] = _build_reading_answer(question["children"])
+            continue
         is_completion = (
             question.get("type") == "completion"
             or answer_type in _COMPLETION_TYPE_CODES
@@ -312,6 +342,57 @@ def best_option_by_similarity(target: str, options: list, threshold: float = 0.8
 def is_subsequence(a, o):
     iter_o = iter(o.lower())
     return all(c in iter_o for c in a.lower())
+
+
+def match_multiple_answer(answer: str, options: str) -> str:
+    """Match a complete set of option labels or texts without splitting option lines."""
+    if not isinstance(answer, str):
+        return ""
+
+    choices = {}
+    for line in options.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        letter = line[0].upper()
+        if not re.fullmatch(r"[A-Z]", letter) or letter in choices:
+            return ""
+        choices[letter] = line[1:].lstrip(" \t.\uFF0E\u3001:\uFF1A)\uFF09")
+
+    def normalized(text):
+        return " ".join(text.casefold().split())
+
+    def match_part(part, *, fuzzy=False):
+        text = normalized(part)
+        if not text:
+            return ""
+        exact = [key for key, value in choices.items() if text == normalized(value)]
+        if exact:
+            return exact[0] if len(exact) == 1 else ""
+        letters = part.upper()
+        if letters and all(letter in choices for letter in letters):
+            return letters
+        if not fuzzy:
+            return ""
+        scored = sorted(
+            ((SequenceMatcher(None, text, normalized(value)).ratio(), key) for key, value in choices.items()),
+            reverse=True,
+        )
+        if scored and scored[0][0] >= 0.8 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+            return scored[0][1]
+        return ""
+
+    # The AI returns one choice per line. Try those boundaries before legacy separators.
+    lines = [part.strip() for part in answer.splitlines() if part.strip()]
+    candidates = (lines, cut(answer))
+    for fuzzy in (False, True):
+        for parts in candidates:
+            if not parts:
+                continue
+            matches = [match_part(part.strip(), fuzzy=fuzzy) for part in parts]
+            if all(matches):
+                return "".join(sorted(set("".join(matches))))
+    return ""
 
 
 def random_answer(options: str, q_type: str) -> str:
@@ -1108,7 +1189,7 @@ class Chaoxing:
 
             questions = decode_questions_info(_resp.text)
 
-            if _resp.status_code == 200 and questions.get("questions"):
+            if _resp.status_code == 200 and (questions.get("questions") or questions.get("read_only_review")):
                 return _resp, questions
 
             logger.warning(
@@ -1127,13 +1208,35 @@ class Chaoxing:
             logger.error(f"获取章节检测题目失败, 达到最大重试次数: {e}")
             return StudyResult.ERROR
 
+        if questions.get("read_only_review"):
+            logger.warning("平台返回的是阅读理解回顾页，没有可填写的答题表单，未请求题库或提交答案")
+            return StudyResult.ERROR
+
+        unsupported_types = {"reading_unsupported", "grouped", "unknown"}
+        unsupported = [q["type"] for q in questions["questions"] if q["type"] in unsupported_types]
+        if unsupported:
+            logger.warning(
+                "本节测验含不支持的结构（无法识别的阅读题组 {}，其他嵌套题组 {}，未知题型 {}），"
+                "未请求题库或保存/提交答案，请到平台手动完成",
+                unsupported.count("reading_unsupported"),
+                unsupported.count("grouped"),
+                unsupported.count("unknown"),
+            )
+            return StudyResult.ERROR
+
         _ORIGIN_HTML_CONTENT = final_resp.text  # 用于配合输出网页源码, 帮助修复#391错误
 
         # 搜题
-        total_questions = len(questions["questions"])
+        answerable = [
+            item
+            for question in questions["questions"]
+            for item in (question["children"] if question["type"] == "reading" else [question])
+        ]
+        total_questions = len(answerable)
         found_answers = 0
+        missing_reading = False
         query_delay = self.kwargs.get("query_delay", 0)
-        answers = self.tiku.query_all(questions["questions"], query_delay=query_delay)
+        answers = self.tiku.query_all(answerable, query_delay=query_delay)
 
         if not isinstance(answers, list):
             logger.error("题库 query_all 返回的数据格式异常，期望列表。将采用随机答案答题")
@@ -1144,7 +1247,15 @@ class Chaoxing:
             answers = list(answers) + [None] * (total_questions - len(answers))
             answers = answers[:total_questions]
 
-        for q, res in zip(questions["questions"], answers):
+        for q, res in zip(answerable, answers):
+            if "item_id" in q:
+                answer = self._match_reading_answer(q, res)
+                q["answerField"][f"answer{q['id']}"] = answer
+                if answer:
+                    found_answers += 1
+                else:
+                    missing_reading = True
+                continue
             logger.debug(f"当前题目信息 -> {q}")
             answer = ""
             if not res:
@@ -1154,26 +1265,7 @@ class Chaoxing:
             else:
                 # 根据响应结果选择答案
                 if q["type"] == "multiple":
-                    # 多选处理
-                    options_list = multi_cut(q["options"], _ORIGIN_HTML_CONTENT)
-                    res_list = multi_cut(res, _ORIGIN_HTML_CONTENT)
-                    if res_list is not None and options_list is not None:
-                        for _a in clean_res(res_list):
-                            matched = False
-                            for o in options_list:
-                                if (
-                                        is_subsequence(_a, o)  # 去掉各种符号和前面ABCD的答案应当是选项的子序列
-                                ):
-                                    answer += o[:1]
-                                    matched = True
-                                    break  # 找到匹配项后立即停止，防止重复添加
-                            if not matched:
-                                best_letter = best_option_by_similarity(_a, options_list, threshold=0.8)
-                                if best_letter:
-                                    answer += best_letter
-                        # 对答案进行排序, 否则会提交失败
-                        answer = "".join(sorted(set(answer)))
-                    # else 如果分割失败那么就直接到下面去随机选
+                    answer = match_multiple_answer(res, q["options"])
                 elif q["type"] == "single":
                     # 单选也进行切割，主要是防止返回的答案有异常字符
                     options_list = multi_cut(q["options"], _ORIGIN_HTML_CONTENT)
@@ -1217,7 +1309,11 @@ class Chaoxing:
                     getattr(p, 'is_manual', False) or p.__class__.__name__ == 'TikuManual' for p in
                     getattr(self.tiku, 'providers', [])))
         )
-        if self.tiku.get_submit_params() == "1":
+        save_requested = self.tiku.get_submit_params() == "1"
+        if missing_reading:
+            logger.info("部分阅读理解小题没有匹配到答案，只保存答题进度")
+            questions["pyFlag"] = "1"
+        elif save_requested:
             questions["pyFlag"] = "1"
         elif is_manual_mode or cover_rate >= self.tiku.COVER_RATE * 100 or self.rollback_times >= 1:
             questions["pyFlag"] = ""
@@ -1263,7 +1359,25 @@ class Chaoxing:
         else:
             logger.error(f'{"提交" if questions["pyFlag"] == "" else "保存"}答题失败 -> {res.text}')
             return StudyResult.ERROR
-        return StudyResult.SUCCESS
+        return StudyResult.ERROR if missing_reading and not save_requested else StudyResult.SUCCESS
+
+    def _match_reading_answer(self, question: dict, response) -> str:
+        kind = question["type"]
+        if kind == "completion":
+            count = question["blank_count"]
+            blanks = split_completion_answer(response, expected_count=count)
+            return "\n".join(blanks) if len(blanks) == count else ""
+        if not isinstance(response, str) or not response.strip():
+            return ""
+        if kind in {"single", "multiple"}:
+            letters = match_multiple_answer(response, question["options"])
+            return letters if len(letters) >= (2 if kind == "multiple" else 1) and (
+                kind != "single" or len(letters) == 1
+            ) else ""
+        if kind == "judgement":
+            verdict = check_judgement(response, self.tiku.true_list, self.tiku.false_list)
+            return {0: "false", 1: "true"}.get(verdict, "")
+        return response.strip()
 
     def study_read(self, _course, _job, _job_info) -> StudyResult:
         """
